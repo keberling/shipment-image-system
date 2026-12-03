@@ -47,5 +47,10 @@ function Install-GpuRuntime {
     } else {
         Write-Host "CUDA runtime wheels are installed. A separate CUDA toolkit is not required."
     }
+    & $Python -c "import onnxruntime as ort; print(ort.__version__)" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "The GPU build does not import. Restoring onnxruntime 1.22.0."
+        & $Python -m pip install "onnxruntime==1.22.0"
+    }
     $ErrorActionPreference = $previous
 }

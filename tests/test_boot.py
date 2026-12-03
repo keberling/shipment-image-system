@@ -67,13 +67,15 @@ def test_cuda_probe_failure_does_not_select_cuda(monkeypatch):
     assert "CPU" in labels
 
 
-def test_installer_starts_pythonw_detached_from_the_console():
+def test_installer_does_not_register_login_tasks():
     install = Path("install.ps1").read_text(encoding="utf-8")
-    launch = Path("scripts/StationLaunch.ps1").read_text(encoding="utf-8")
-    service = Path("scripts/windows-service.ps1").read_text(encoding="utf-8")
-    assert "Start-ScheduledTask" not in install
-    assert "pythonw.exe" in launch
-    assert "0x00000008" in launch
-    assert "0x00000200" in launch
-    assert "while ($true)" not in service
-    assert "python.exe -m sis" not in service
+    update = Path("update.ps1").read_text(encoding="utf-8")
+    opener = Path("Open-Station.ps1").read_text(encoding="utf-8")
+    assert "Register-StationTasks" not in install
+    assert "Register-StationTasks" not in update
+    assert "Unregister-StationTasks" in install
+    assert "Unregister-StationTasks" in update
+    assert "Start-DetachedProcess" not in install
+    assert "sis.kiosk" not in opener
+    assert "Start-Process" in opener and "-Wait" in opener
+    assert "browser-profile" in opener

@@ -95,7 +95,7 @@ function Test-PythonCandidate {
     if ($major -eq 3 -and $minor -lt 10) { return $false }
 
     $bits = Invoke-PythonRaw -File $Path -ArgumentList @(
-        '-c', 'import struct; print(struct.calcsize("P")*8)'
+        '-c', 'import struct; print(struct.calcsize(''P'')*8)'
     ) -Runner $Runner
     if ($bits.ExitCode -ne 0) { return $false }
     if ($bits.Output -notmatch '(?m)^\s*64\s*$') { return $false }

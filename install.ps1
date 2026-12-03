@@ -167,17 +167,21 @@ if ($LASTEXITCODE -ne 0) {
     Fail "The Python packages did not install. opencv and onnxruntime need 64-bit Python 3.10 or newer wheels, plus the Visual C++ 2015-2022 x64 runtime. Check the internet connection. If the log mentions a missing DLL, install https://aka.ms/vs/17/release/vc_redist.x64.exe and run install.ps1 again."
 }
 Get-ChildItem -Path (Join-Path $Root '.venv') -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
-if (-not (Test-OnnxRuntime $venvPy)) {
-    Write-Host "onnxruntime did not import. Installing the Visual C++ runtime again and retrying."
-    Install-VcRedist
-    if (-not (Test-OnnxRuntime $venvPy)) {
-        Fail "import onnxruntime failed. The usual cause is an old Visual C++ runtime (this PC had 14.0.24212). Install https://aka.ms/vs/17/release/vc_redist.x64.exe and run install.ps1 again. The station will not guess item names without this library. The error is in ${Root}\data\logs\install.log"
-    }
+. (Join-Path $Root 'scripts\Repair-OnnxRuntime.ps1')
+try {
+    Repair-OnnxRuntime -Python $venvPy
+} catch {
+    Fail "$($_.Exception.Message) See ${Root}\data\logs\install.log"
 }
 
 Step "Choosing CPU or the NVIDIA GPU (Quadro P1000 uses the CUDA 12 build)"
 . (Join-Path $Root 'scripts\Install-GpuRuntime.ps1')
 Install-GpuRuntime -Python $venvPy
+try {
+    Repair-OnnxRuntime -Python $venvPy
+} catch {
+    Fail "$($_.Exception.Message) See ${Root}\data\logs\install.log"
+}
 
 Step "Checking recognition files (download only when the checksum does not match)"
 & $venvPy (Join-Path $Root 'scripts\fetch_model.py') --ensure
@@ -188,43 +192,18 @@ if ($LASTEXITCODE -ne 0) {
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'data'), (Join-Path $Root 'backups') | Out-Null
 Set-Content -Path (Join-Path $Root 'install.conf') -Value "PORT=8741" -Encoding ASCII
 
-Step "Creating the sign-in startup tasks (pythonw, not a console window)"
-. (Join-Path $Root 'scripts\StationLaunch.ps1')
-$account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-try {
-    Register-StationTasks -Root $Root -Account $account
-} catch {
-    Fail "Could not create the startup task for ${account}. Run install.ps1 as Administrator while signed in as the person who uses the station. Details: $($_.Exception.Message)"
-}
-
-Step "Starting the station now (this window can close and the station keeps running)"
-$pythonw = Join-Path $Root '.venv\Scripts\pythonw.exe'
-try {
-    $stationPid = Start-DetachedProcess -FilePath $pythonw -Arguments '-m sis' -WorkingDirectory $Root
-} catch {
-    Fail "The station did not start. $($_.Exception.Message)"
-}
-Write-Host "Station process $stationPid is not attached to this window."
-$healthUrl = 'http://127.0.0.1:8741/api/health'
-if (-not (Wait-StationHealth -Url $healthUrl -Seconds 120)) {
-    Fail "The station process $stationPid did not answer $healthUrl within 2 minutes. Read the station log. Run scripts\Diagnose.ps1 for a full report."
-}
-try {
-    $kioskPid = Start-DetachedProcess -FilePath $pythonw -Arguments '-m sis.kiosk' -WorkingDirectory $Root
-    Write-Host "Full-screen browser watcher is process $kioskPid."
-} catch {
-    Write-Host "WARNING: The page is up, but the full-screen browser did not start. Open http://127.0.0.1:8741/ in Edge. $($_.Exception.Message)"
-}
+Step "Removing old sign-in tasks and adding desktop shortcuts"
+. (Join-Path $Root 'scripts\DesktopShortcuts.ps1')
+Unregister-StationTasks
+Install-DesktopShortcuts -Root $Root
 
 Write-Host ""
-Write-Host "The station is running at http://127.0.0.1:8741/" -ForegroundColor Green
-Write-Host "Installed for $account."
-Write-Host "It also starts when that account signs in, and the task restarts it if it crashes."
+Write-Host "Installed." -ForegroundColor Green
+Write-Host "It does not start at sign-in. Double-click Shipment Image System on the desktop."
+Write-Host "Close the Edge window to stop it."
+Write-Host "To update, double-click Update Shipment Image System (it asks for Administrator and stops the app first)."
+Write-Host "Page, once it is open: http://127.0.0.1:8741/"
 Write-Host "Photos and settings: ${Root}\data"
 Write-Host "Logs: ${Root}\data\logs\app.log and ${Root}\data\logs\install.log"
 Write-Host "If something looks wrong: powershell -ExecutionPolicy Bypass -File `"${Root}\scripts\Diagnose.ps1`""
-Write-Host "To open full screen at every boot without a password: press Win+R, type netplwiz, uncheck 'Users must enter a user name and password', and follow the prompts."
-Write-Host "To update later:  powershell -ExecutionPolicy Bypass -File `"${Root}\update.ps1`""
-Write-Host "To remove startup: powershell -ExecutionPolicy Bypass -File `"${Root}\uninstall.ps1`""
-Write-Host "To stop only the full-screen browser from coming back, create an empty file: ${Root}\data\kiosk.off"
 try { Stop-Transcript | Out-Null } catch { }

@@ -98,5 +98,20 @@ if ($failures -gt 0) {
     Write-Host "$failures assertion(s) failed"
     exit 1
 }
+$real = $null
+foreach ($name in @('python3', 'python')) {
+    $cmd = Get-Command $name -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and -not (Test-WindowsAppsPath $cmd.Source)) {
+        $real = [string]$cmd.Source
+        break
+    }
+}
+if ($real) {
+    if (-not (Test-PythonCandidate -Path $real)) {
+        throw "The real interpreter failed the version and bitness probes: $real"
+    }
+    Write-Host "ok: real interpreter probes passed for $real"
+}
+
 Write-Host "Python resolution tests passed."
 exit 0

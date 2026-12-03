@@ -10,9 +10,10 @@ from pathlib import Path
 def launch_update(root: Path) -> str:
     """Return the log path. The updater is a separate process.
 
-    Stopping the station service kills processes in its group. On Linux the
-    updater is a transient systemd unit. On Windows it is a one-shot
-    scheduled task, so it keeps running after the station task is stopped.
+    Stopping the station kills its own process. On Linux the updater is a
+    transient systemd unit or a detached shell. On Windows it is a separate
+    PowerShell process, not a scheduled task, so it keeps running after
+    pythonw is stopped.
     """
     log_dir = root / "backups"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -64,45 +65,25 @@ def _launch_linux(root: Path, script: Path, log_path: Path) -> None:
 
 
 def _launch_windows(script: Path, log_path: Path) -> None:
-    command = (
-        "powershell.exe -NoProfile -ExecutionPolicy Bypass "
-        f"-File \"{script}\" *>> \"{log_path}\""
-    )
-    # /Run starts it now. The task is not a child of the station, so it
-    # survives when update.ps1 stops the station task.
-    create = subprocess.run(
+    # Not a scheduled task, and not attached to this process. update.ps1
+    # stops pythonw; this PowerShell has its own process group, so it keeps going.
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    powershell = str(Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+    log = open(log_path, "ab")
+    flags = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    subprocess.Popen(
         [
-            "schtasks",
-            "/Create",
-            "/F",
-            "/TN",
-            "ShipmentImageSystemUpdateOnce",
-            "/TR",
-            command,
-            "/SC",
-            "ONCE",
-            "/ST",
-            "00:00",
-            "/RL",
-            "LIMITED",
+            powershell,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script),
         ],
-        capture_output=True,
-        text=True,
-        check=False,
+        cwd=str(script.parent),
+        creationflags=flags,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        close_fds=False,
     )
-    if create.returncode != 0:
-        detail = (create.stderr or create.stdout or "").strip()
-        raise RuntimeError(
-            "Could not schedule the update. "
-            + (detail or "schtasks failed.")
-            + " You can still update by opening PowerShell and running update.ps1."
-        )
-    run = subprocess.run(
-        ["schtasks", "/Run", "/TN", "ShipmentImageSystemUpdateOnce"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if run.returncode != 0:
-        detail = (run.stderr or run.stdout or "").strip()
-        raise RuntimeError(detail or "The update task could not be started.")

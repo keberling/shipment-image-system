@@ -67,9 +67,9 @@ The palm detector is included in the download (about 4 MB) and is about 5 ms on 
 9. Press **Packing**, then **Start new box**. Put the product in and take your hand out. If the line says unrecognized, the top three names are on the row. One tap assigns that name and keeps the crop.
 10. Press **Finish setup** when the camera, the rectangle, and one product are done.
 
-To open the full-screen page at sign-in without typing a password: Windows key + R, `netplwiz`, uncheck **Users must enter a user name and password**.
+The station does not start when Windows signs in. Double-click **Shipment Image System** on the desktop. That opens Edge. Close the Edge window and the station stops. **Update Shipment Image System** asks for Administrator, stops the app, then updates.
 
-To stop only the browser (the station keeps running): create an empty file `C:\sis\data\kiosk.off`, then close Edge.
+Old sign-in tasks named ShipmentImageSystem, ShipmentImageSystemKiosk, and ShipmentImageSystemUpdateOnce are removed if they are still there.
 
 ## Updates
 

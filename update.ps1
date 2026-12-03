@@ -53,17 +53,7 @@ function Stop-Station {
 }
 
 function Start-Station {
-    . (Join-Path $Root 'scripts\StationLaunch.ps1')
-    $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    try { Register-StationTasks -Root $Root -Account $account } catch {
-        Write-Host "WARNING: Could not refresh the sign-in tasks. $($_.Exception.Message)"
-    }
-    $pythonw = Join-Path $Root '.venv\Scripts\pythonw.exe'
-    if (-not (Test-Path -LiteralPath $pythonw)) { Fail "pythonw.exe is missing at $pythonw. Run install.ps1. Training data was not deleted." }
-    $started = Start-DetachedProcess -FilePath $pythonw -Arguments '-m sis' -WorkingDirectory $Root
-    Write-Host "Started station process $started (not attached to this window)."
-    $kiosk = Start-DetachedProcess -FilePath $pythonw -Arguments '-m sis.kiosk' -WorkingDirectory $Root
-    Write-Host "Started kiosk process $kiosk."
+    Write-Host "The station is not started automatically. Use the Shipment Image System desktop shortcut."
 }
 
 function Test-Health {
@@ -102,6 +92,8 @@ Write-Host "Install folder: $Root"
 
 Write-Host "Stopping the station."
 Stop-Station
+. (Join-Path $Root 'scripts\DesktopShortcuts.ps1')
+Unregister-StationTasks
 
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $backup = Join-Path $Root "backups\$stamp"
@@ -139,16 +131,9 @@ function Restore-Previous {
             Write-Host "ERROR: Could not reinstall the previous Python packages. Do not delete $backup"
         }
     }
-    try { Start-Station } catch {
-        Write-Host "ERROR: Could not start the previous version. Do not delete $backup"
-        exit 1
-    }
-    if (Test-Health) {
-        Write-Host "Rolled back to version $old."
-        Write-Host "Training data and settings were restored from $backup"
-    } else {
-        Write-Host "ERROR: The previous version was restored on disk, but it is not answering. Do not delete $backup"
-    }
+    Write-Host "Rolled back to version $old."
+    Write-Host "Training data and settings were restored from $backup"
+    Write-Host "Start it again from the Shipment Image System desktop shortcut."
     exit 1
 }
 
@@ -234,23 +219,27 @@ try {
     & $py -m sis.migrate
     if ($LASTEXITCODE -ne 0) { Fail "The database update failed." }
 
-    Write-Host "Starting version $new."
-    try { Start-Station } catch { Fail "The station did not start. $($_.Exception.Message)" }
+    . (Join-Path $Root 'scripts\Repair-OnnxRuntime.ps1')
+    try { Repair-OnnxRuntime -Python $py } catch { Fail $_.Exception.Message }
+
+    Write-Host "Checking that the new version imports."
+    & $py -c "import sis, onnxruntime; from sis import __version__; print(__version__)"
+    if ($LASTEXITCODE -ne 0) { Fail "The new version did not import." }
 
     if ($SimulateHealthFailure) {
         Write-Host "Simulated health-check failure (test mode)."
         Restore-Previous
     }
 
-    Write-Host "Waiting for the station to answer."
-    if (-not (Test-Health)) {
-        Write-Host "ERROR: Version $new did not answer /api/health."
-        Restore-Previous
-    }
+    . (Join-Path $Root 'scripts\DesktopShortcuts.ps1')
+    Unregister-StationTasks
+    Install-DesktopShortcuts -Root $Root
 
     Write-Host "Update succeeded." -ForegroundColor Green
     Write-Host "Previous version: $old"
-    Write-Host "Now running: $new"
+    Write-Host "New version: $new"
+    Write-Host "The station was not started. Double-click Shipment Image System on the desktop."
+    Write-Host "Close the Edge window to stop it."
     Write-Host "Backup kept at $backup (your photos are still in data\ as well)."
 } catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red

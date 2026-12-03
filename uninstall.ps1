@@ -1,4 +1,4 @@
-# Stop the station from starting at sign-in. Does not delete photos or the database.
+# Remove leftover sign-in tasks and the desktop shortcuts. Does not delete photos.
 $ErrorActionPreference = 'Continue'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Write-Host "Removing startup tasks. Photos and the database in ${Root}\data are kept."
@@ -17,6 +17,11 @@ foreach ($exeName in @('python.exe', 'pythonw.exe')) {
         }
     }
 }
-Write-Host "The station will not start at sign-in."
+Write-Host "Sign-in tasks are removed. Desktop shortcuts for this user were removed if they were here."
+$desktop = [Environment]::GetFolderPath('Desktop')
+foreach ($name in @('Shipment Image System.lnk', 'Update Shipment Image System.lnk')) {
+    $lnk = Join-Path $desktop $name
+    if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue }
+}
 Write-Host "Your training data is still in ${Root}\data"
 Write-Host "To delete it yourself, delete that data folder."

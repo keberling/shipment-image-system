@@ -9,6 +9,7 @@ prevents that, and the PowerShell parser checks the rest of the syntax.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -61,6 +62,29 @@ def test_python_resolver_rejects_store_stub():
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "Python resolution tests passed." in completed.stdout
+
+
+def _python_c_payloads(text: str) -> list[str]:
+    found = []
+    found += re.findall(r"'-c'\s*,\s*'((?:[^']|'')*)'", text)
+    found += re.findall(r"(?:^|\s)-c\s+'((?:[^']|'')*)'", text)
+    found += re.findall(r'(?:^|\s)-c\s+"([^"]*)"', text)
+    return found
+
+
+def test_python_c_arguments_have_no_embedded_double_quotes():
+    """PowerShell 5.1 strips double quotes inside a native-command argument.
+
+    struct.calcsize("P") arrived at Python as calcsize(P) and raised NameError,
+    so a good venv was treated as broken and the update rolled back.
+    """
+    offenders = []
+    for path in _windows_scripts():
+        payloads = _python_c_payloads(path.read_text(encoding="ascii"))
+        for payload in payloads:
+            if '"' in payload:
+                offenders.append(f"{path.relative_to(ROOT)}: {payload}")
+    assert not offenders, "Embedded double quotes in python -c arguments: " + "; ".join(offenders)
 
 
 def test_powershell_parser_accepts_every_script():
