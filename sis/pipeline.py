@@ -24,6 +24,8 @@ from sis.db import Database
 from sis.detect import ChangeDetector, DetectConfig, SettleWatcher, foreground_bbox, signature
 from sis.embed import Embedder, as_bgr, l2
 from sis.hands import HandFinder, covers_item, skin_fraction
+from sis.nvidia import gpu_status
+from sis.inventory import Inventory, Sighting, Track
 from sis.match import Matcher
 from sis.preprocess import augment_views, mask_regions, query_views, tight_product
 from sis.segment import Segmenter
@@ -88,6 +90,8 @@ class Pipeline:
         self.detect_cfg = DetectConfig(settle_frames=settings.settle_frames)
         self.detector = ChangeDetector(self.detect_cfg)
         self.scene = StableScene(self.detect_cfg)
+        self.inventory = Inventory()
+        self._inventory_box: int | None = None
         self.watcher = SettleWatcher(self.detect_cfg)
 
         self._vision_lock = threading.Lock()
@@ -237,6 +241,8 @@ class Pipeline:
             raise ValueError("No camera frame yet.")
         frame = as_bgr(frame)
         box = self.db.open_box()
+        self.inventory = Inventory()
+        self._inventory_box = int(box["id"])
         self._arm_detector(frame)
         with self._vision_lock:
             self.box_id = int(box["id"])
@@ -275,8 +281,23 @@ class Pipeline:
             folder.mkdir(parents=True, exist_ok=True)
             snapshot = str(folder / f"{box['id']}.jpg")
             cv2.imwrite(snapshot, self._annotate(frame), [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-        count = self.db.count_active_items(int(box["id"]))
+        self._sync_inventory(int(box["id"]))
+        for track in self.inventory.present():
+            self.db.add_event(
+                int(box["id"]),
+                track.id,
+                "final",
+                track.product_id,
+                track.name,
+                track.score,
+                track.margin,
+                track.verified,
+                {"x": track.bbox[0], "y": track.bbox[1], "w": track.bbox[2], "h": track.bbox[3]},
+            )
+        count = len(self.inventory.present()) or self.db.count_active_items(int(box["id"]))
         closed = self.db.close_box(int(box["id"]), snapshot, count)
+        self.inventory = Inventory()
+        self._inventory_box = None
         with self._vision_lock:
             self.watching = False
             self.box_id = None
@@ -337,22 +358,151 @@ class Pipeline:
             if not str(self.message).startswith("Hand"):
                 self._note("Hand detected, waiting...", "warn")
             return
-        for event in events:
-            if event.kind == "item_removed":
-                self._note("Something left the box. Remove it from the list if you took an item out.", "warn")
-                continue
-            if event.kind != "item_added":
-                continue
-            mapped = self.map_crop(frame, event.bbox)
+        if not events:
+            return
+        self.phase = "analyzing"
+        self._sync_inventory(box_id)
+        sights: list[Sighting] = []
+        for comp in self.scene.foreground(crop):
+            mapped = self.map_crop(frame, comp.bbox)
             if mapped is None:
                 continue
             image, bbox = mapped
-            x, y, w, h = event.bbox
-            local = event.mask[y : y + h, x : x + w]
+            x, y, w, h = comp.bbox
+            local = comp.mask[y : y + h, x : x + w]
             if local.size:
                 image = suppress_background(image, local)
-            self.phase = "analyzing"
-            self._recognize(box_id, image, bbox, detect_ms)
+            judged = self._recognize(box_id, image, bbox, detect_ms)
+            sights.append(
+                Sighting(
+                    bbox=comp.bbox,
+                    product_id=judged["product_id"],
+                    name=judged["display"],
+                    score=float(judged["score"] or 0.0),
+                    margin=float(judged["margin"] or 0.0),
+                    verified=bool(judged["verified"]),
+                    vector=judged["vector"],
+                    crop_path=judged["crop_path"],
+                )
+            )
+        changes = self.inventory.reconcile(sights)
+        self._persist_inventory(box_id, changes)
+
+    def _sync_inventory(self, box_id: int) -> None:
+        if self._inventory_box == box_id and self.inventory.tracks:
+            return
+        if self._inventory_box == box_id:
+            return
+        self.inventory = Inventory()
+        self._inventory_box = box_id
+        for row in self.db.list_instances(box_id):
+            raw = row.get("bbox_json")
+            try:
+                parsed = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                parsed = {}
+            self.inventory.tracks.append(
+                Track(
+                    id=int(row["id"]),
+                    product_id=None if row["product_id"] is None else int(row["product_id"]),
+                    name=row["display_name"],
+                    score=float(row["score"] or 0),
+                    margin=float(row["margin"] or 0),
+                    verified=bool(row["verified"]),
+                    bbox=(
+                        int(parsed.get("x", 0)),
+                        int(parsed.get("y", 0)),
+                        int(parsed.get("w", 1)),
+                        int(parsed.get("h", 1)),
+                    ),
+                    state=row["state"],
+                    crop_path=row.get("crop_path"),
+                )
+            )
+        if self.inventory.tracks:
+            self.inventory._next = max(track.id for track in self.inventory.tracks) + 1
+
+    def _persist_inventory(self, box_id: int, changes) -> None:
+        words = {
+            "added": "Added",
+            "removed": "Removed",
+            "readded": "Put back",
+            "moved": "Moved",
+            "covered": "Covered",
+            "uncovered": "Visible again",
+        }
+        for change in changes:
+            bbox = {
+                "x": change.bbox[0],
+                "y": change.bbox[1],
+                "w": change.bbox[2],
+                "h": change.bbox[3],
+            }
+            self.db.add_event(
+                box_id,
+                change.instance_id,
+                change.type,
+                change.product_id,
+                change.name,
+                change.score,
+                change.margin,
+                change.verified,
+                bbox,
+            )
+            track = self.inventory._get(change.instance_id)
+            if track is not None:
+                self.db.save_instance(box_id, track)
+            if change.type in ("added", "readded"):
+                self.db.add_item(
+                    box_id,
+                    product_id=change.product_id,
+                    display_name=change.name,
+                    score=change.score,
+                    margin=change.margin,
+                    alt_name=None,
+                    alt_score=None,
+                    status="unknown" if change.product_id is None else "matched",
+                    crop_path=None if track is None else track.crop_path,
+                    bbox=bbox,
+                    latency_ms=self.last_latency.get("total_ms"),
+                    candidates=None,
+                )
+            label = words.get(change.type, change.type)
+            level = "warn" if change.type in ("removed", "covered") or change.product_id is None else "good"
+            self._note(f"{label}: {change.name}", level)
+
+    def inventory_remove(self, instance_id: int) -> None:
+        box = self.db.get_open_box()
+        if box is None:
+            raise ValueError("No box is open.")
+        self._sync_inventory(int(box["id"]))
+        change = self.inventory.mark_removed(instance_id)
+        if change is None:
+            raise ValueError("That item is not in the box.")
+        self._persist_inventory(int(box["id"]), [change])
+
+    def inventory_delete(self, instance_id: int) -> None:
+        box = self.db.get_open_box()
+        if box is None:
+            raise ValueError("No box is open.")
+        self._sync_inventory(int(box["id"]))
+        if not self.inventory.delete(instance_id):
+            raise ValueError("That item is not in the list.")
+        self.db.delete_instance(instance_id)
+        self.db.add_event(int(box["id"]), instance_id, "deleted", None, "Deleted", None, None, False, None)
+
+    def inventory_reassign(self, instance_id: int, product_id: int) -> None:
+        box = self.db.get_open_box()
+        if box is None:
+            raise ValueError("No box is open.")
+        product = self.db.get_product(product_id)
+        if product is None:
+            raise ValueError("Unknown product.")
+        self._sync_inventory(int(box["id"]))
+        change = self.inventory.reassign(instance_id, product_id, product["name"])
+        if change is None:
+            raise ValueError("That item is not in the list.")
+        self._persist_inventory(int(box["id"]), [change])
 
     def _recognize(self, box_id: int, image: np.ndarray, bbox: dict, detect_ms: float) -> dict:
         prepared, segment_ms = self._clean_product(image)
@@ -404,34 +554,25 @@ class Pipeline:
         ]
         crop_path = self._write_crop(prepared)
         self._record_diagnosis(prepared, result, total, candidates)
-        item = self.db.add_item(
-            box_id,
-            product_id=product_id,
-            display_name=display,
-            score=float(result.score),
-            margin=float(result.margin),
-            alt_name=None if alt is None else alt.name,
-            alt_score=None if alt is None else float(alt.score),
-            status=status,
-            crop_path=crop_path,
-            bbox=bbox,
-            latency_ms=total,
-            candidates=candidates,
-        )
-        self.item_vectors[int(item["id"])] = vector
         self.last_hit = bbox
         self.last_status = status
         self.last_hit_until = time.time() + 2.8
-        if result.status == "empty":
-            self._note("Nothing is trained yet. Open Training, or load the sample catalog.", "warn")
-        elif status == "unknown":
-            self._note("Unrecognized item. Train it, or dismiss it if that was your hand.", "warn")
-        elif status == "low_confidence":
-            extra = f" Could also be {alt.name}." if alt else ""
-            self._note(f"Check this one: {display}.{extra}", "warn")
-        else:
-            self._note(f"{display}   {total:.0f} ms", "good")
-        return item
+        return {
+            "product_id": product_id,
+            "display": display,
+            "score": float(result.score),
+            "margin": float(result.margin),
+            "verified": verified,
+            "vector": vector,
+            "crop_path": crop_path,
+            "status": status,
+            "bbox": bbox,
+            "latency_ms": total,
+            "candidates": candidates,
+            "alt_name": None if alt is None else alt.name,
+            "alt_score": None if alt is None else float(alt.score),
+            "empty": result.status == "empty",
+        }
 
     # ----- training --------------------------------------------------------
 
@@ -1233,6 +1374,7 @@ class Pipeline:
             },
             "vram_limit_mb": 2500,
             "gpu_measured_here": False,
+            "gpu": gpu_status(),
         }
 
     def _load_matcher(self) -> int:
@@ -1276,9 +1418,17 @@ class Pipeline:
         if box is not None:
             items = [_public_item(item) for item in self.db.list_items(int(box["id"]))]
         active = [item for item in items if item["status"] != "dismissed"]
+        inventory_rows = self.db.list_instances(int(box["id"])) if box is not None else []
+        present_rows = [row for row in inventory_rows if row["state"] in ("in_box", "covered")]
         counts: dict[str, int] = {}
-        for item in active:
-            counts[item["display_name"]] = counts.get(item["display_name"], 0) + 1
+        if present_rows:
+            for row in present_rows:
+                counts[row["display_name"]] = counts.get(row["display_name"], 0) + 1
+            active_count_override = len(present_rows)
+        else:
+            for item in active:
+                counts[item["display_name"]] = counts.get(item["display_name"], 0) + 1
+            active_count_override = len(active)
         frame = self.latest_frame
         height, width = (frame.shape[0], frame.shape[1]) if frame is not None else (480, 640)
         training = None
@@ -1302,7 +1452,7 @@ class Pipeline:
         message = self.message if now < self.message_until else ""
         hit = self.last_hit if now < self.last_hit_until else None
         open_id = int(box["id"]) if box is not None else None
-        open_count = len(active)
+        open_count = active_count_override
         recog = list(self._recog_ms)
         return {
             "mode": self.mode,
@@ -1353,6 +1503,18 @@ class Pipeline:
                 "items": items,
                 "counts": [{"name": name, "count": count} for name, count in counts.items()],
                 "active_count": len(active),
+                "inventory": _public_inventory(self.db.list_instances(int(box["id"]))),
+                "events": [
+                    {
+                        "id": int(row["id"]),
+                        "type": row["event_type"],
+                        "instance_id": None if row["instance_id"] is None else int(row["instance_id"]),
+                        "name": row["display_name"],
+                        "score": None if row["score"] is None else round(float(row["score"]), 3),
+                        "created_at": row["created_at"],
+                    }
+                    for row in self.db.list_events(int(box["id"]))[-40:]
+                ],
             },
             "setup_done": bool(self.db.get_setting("setup_done")),
             "roi_set": bool(self.db.get_setting("roi_set")),
@@ -1371,6 +1533,24 @@ class Pipeline:
                 for row in self.db.list_boxes(8)
             ],
         }
+
+
+def _public_inventory(rows: list[dict]) -> list[dict]:
+    visible = []
+    for row in rows:
+        if row["state"] == "removed":
+            continue
+        visible.append(
+            {
+                "id": int(row["id"]),
+                "name": row["display_name"],
+                "state": row["state"],
+                "product_id": None if row["product_id"] is None else int(row["product_id"]),
+                "score": None if row["score"] is None else round(float(row["score"]), 3),
+                "crop": f"/api/instances/{int(row['id'])}/crop" if row.get("crop_path") else None,
+            }
+        )
+    return visible
 
 
 def _public_item(item: dict) -> dict:

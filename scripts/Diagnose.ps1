@@ -75,12 +75,21 @@ if (Test-Path -LiteralPath $python) {
 Add-Line ""
 
 Add-Line "== GPU =="
-$smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+. (Join-Path $PSScriptRoot 'Find-NvidiaSmi.ps1')
+$smi = Find-NvidiaSmi
 if (-not $smi) {
-    Add-Line "nvidia-smi was not found."
+    Add-Line "nvidia-smi was not found on PATH, in System32, or in NVIDIA Corporation\NVSMI."
+    Add-Line "Update the NVIDIA driver"
 } else {
-    $gpu = & nvidia-smi --query-gpu=name,compute_cap,memory.total,driver_version --format=csv,noheader 2>&1
-    foreach ($row in $gpu) { Add-Line ([string]$row) }
+    Add-Line ("nvidia-smi: " + $smi)
+    $driver = Get-NvidiaDriverVersion -Smi $smi
+    Add-Line ("driver: " + $driver)
+    if (Test-Cuda12Driver $driver) {
+        Add-Line "This driver can run CUDA 12."
+    } else {
+        Add-Line "This driver is older than 527.41, so CUDA 12 will not be used."
+        Add-Line "Update the NVIDIA driver"
+    }
 }
 Add-Line ""
 

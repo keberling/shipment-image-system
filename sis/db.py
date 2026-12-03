@@ -170,6 +170,46 @@ class Database:
                     ("open-set recognition", _now()),
                 )
                 self.conn.commit()
+            current = 3
+        if current < 4:
+            with self.lock:
+                self.conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS box_instances (
+                        id INTEGER PRIMARY KEY,
+                        box_id INTEGER NOT NULL REFERENCES boxes(id) ON DELETE CASCADE,
+                        product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+                        display_name TEXT NOT NULL,
+                        score REAL,
+                        margin REAL,
+                        verified INTEGER NOT NULL DEFAULT 0,
+                        state TEXT NOT NULL,
+                        bbox_json TEXT,
+                        crop_path TEXT,
+                        added_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS box_events (
+                        id INTEGER PRIMARY KEY,
+                        box_id INTEGER NOT NULL REFERENCES boxes(id) ON DELETE CASCADE,
+                        instance_id INTEGER,
+                        event_type TEXT NOT NULL,
+                        product_id INTEGER,
+                        display_name TEXT NOT NULL,
+                        score REAL,
+                        margin REAL,
+                        verified INTEGER NOT NULL DEFAULT 0,
+                        bbox_json TEXT,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_events_box ON box_events(box_id);
+                    """
+                )
+                self.conn.execute(
+                    "INSERT INTO schema_migrations(version, name, applied_at) VALUES(4, ?, ?)",
+                    ("live inventory", _now()),
+                )
+                self.conn.commit()
 
     def get_setting(self, key: str, default=None):
         with self.lock:
@@ -428,3 +468,97 @@ class Database:
                 (box_id,),
             ).fetchone()
         return int(row["n"])
+
+    def add_event(
+        self,
+        box_id: int,
+        instance_id: int | None,
+        event_type: str,
+        product_id: int | None,
+        display_name: str,
+        score: float | None,
+        margin: float | None,
+        verified: bool,
+        bbox: dict | None,
+    ) -> None:
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO box_events(
+                    box_id, instance_id, event_type, product_id, display_name,
+                    score, margin, verified, bbox_json, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    box_id,
+                    instance_id,
+                    event_type,
+                    product_id,
+                    display_name,
+                    score,
+                    margin,
+                    1 if verified else 0,
+                    json.dumps(bbox) if bbox else None,
+                    _now(),
+                ),
+            )
+            self.conn.commit()
+
+    def list_events(self, box_id: int) -> list[dict]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM box_events WHERE box_id = ? ORDER BY id",
+                (box_id,),
+            ).fetchall()
+        return [_row(row) for row in rows]  # type: ignore[misc]
+
+    def save_instance(self, box_id: int, track) -> None:
+        now = _now()
+        bbox = {"x": track.bbox[0], "y": track.bbox[1], "w": track.bbox[2], "h": track.bbox[3]}
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO box_instances(
+                    id, box_id, product_id, display_name, score, margin, verified,
+                    state, bbox_json, crop_path, added_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    product_id=excluded.product_id,
+                    display_name=excluded.display_name,
+                    score=excluded.score,
+                    margin=excluded.margin,
+                    verified=excluded.verified,
+                    state=excluded.state,
+                    bbox_json=excluded.bbox_json,
+                    crop_path=excluded.crop_path,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    track.id,
+                    box_id,
+                    track.product_id,
+                    track.name,
+                    track.score,
+                    track.margin,
+                    1 if track.verified else 0,
+                    track.state,
+                    json.dumps(bbox),
+                    track.crop_path,
+                    now,
+                    now,
+                ),
+            )
+            self.conn.commit()
+
+    def list_instances(self, box_id: int) -> list[dict]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM box_instances WHERE box_id = ? ORDER BY id",
+                (box_id,),
+            ).fetchall()
+        return [_row(row) for row in rows]  # type: ignore[misc]
+
+    def delete_instance(self, instance_id: int) -> None:
+        with self.lock:
+            self.conn.execute("DELETE FROM box_instances WHERE id = ?", (instance_id,))
+            self.conn.commit()

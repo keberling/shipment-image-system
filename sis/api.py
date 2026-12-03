@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from sis import __version__
@@ -83,6 +83,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/accuracy")
     def accuracy() -> dict:
         return _call(app.state.pipeline.accuracy_report)
+
+    @app.post("/api/inventory/{instance_id}/remove")
+    def inventory_remove(instance_id: int) -> dict:
+        return _call(lambda: app.state.pipeline.inventory_remove(instance_id)) or {"ok": True}
+
+    @app.post("/api/inventory/{instance_id}/delete")
+    def inventory_delete(instance_id: int) -> dict:
+        return _call(lambda: app.state.pipeline.inventory_delete(instance_id)) or {"ok": True}
+
+    @app.post("/api/inventory/{instance_id}/reassign")
+    async def inventory_reassign(instance_id: int, request: Request) -> dict:
+        body = await request.json()
+        return _call(lambda: app.state.pipeline.inventory_reassign(instance_id, int(body.get("product_id", 0)))) or {"ok": True}
+
+    @app.get("/api/instances/{instance_id}/crop")
+    def instance_crop(instance_id: int) -> FileResponse:
+        pipe: Pipeline = app.state.pipeline
+        box = pipe.db.get_open_box()
+        rows = pipe.db.list_instances(int(box["id"])) if box else []
+        match = next((row for row in rows if int(row["id"]) == instance_id), None)
+        if match is None or not match.get("crop_path"):
+            raise HTTPException(status_code=404, detail="No picture for that item.")
+        return FileResponse(match["crop_path"])
+
+    @app.get("/api/boxes/{box_id}/packing.csv")
+    def packing_csv(box_id: int) -> PlainTextResponse:
+        pipe: Pipeline = app.state.pipeline
+        lines = ["time,event,instance,product,score,verified"]
+        for row in pipe.db.list_events(box_id):
+            name = str(row["display_name"]).replace('"', "'")
+            score = "" if row["score"] is None else f"{float(row['score']):.3f}"
+            lines.append(
+                f"{row['created_at']},{row['event_type']},{row['instance_id'] or ''},{name},{score},{row['verified']}"
+            )
+        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/csv")
 
     @app.post("/api/roi")
     async def set_roi(request: Request) -> dict:

@@ -289,6 +289,31 @@ function setupCard() {
     </section>`;
 }
 
+function inventoryHtml(box) {
+  const rows = box.inventory || [];
+  if (!rows.length) return "";
+  return `<div class="lines">${rows.map((item) => `
+    <article class="line ${esc(item.state)}">
+      ${item.crop ? `<img src="${esc(item.crop)}" alt="" />` : `<img alt="" />`}
+      <div>
+        <div class="who">${esc(item.name)}</div>
+        <div class="meta">${esc(item.state === "covered" ? "covered" : "in the box")}${item.score == null ? "" : ` · ${Number(item.score).toFixed(2)}`}</div>
+        <div class="row-actions">
+          <button type="button" data-act="inv-remove" data-id="${item.id}">Mark removed</button>
+          <button type="button" data-act="inv-reassign" data-id="${item.id}">Reassign</button>
+          <button type="button" data-act="inv-delete" data-id="${item.id}">Delete</button>
+        </div>
+      </div>
+    </article>`).join("")}</div>`;
+}
+
+function eventHtml(box) {
+  const rows = box.events || [];
+  if (!rows.length) return "";
+  const bits = rows.slice().reverse().map((row) => `<li>${esc(row.type)} · ${esc(row.name)}</li>`).join("");
+  return `<h3>What changed</h3><ul class="counts">${bits}</ul>`;
+}
+
 function renderPacking() {
   const box = state.box;
   const setup = setupCard();
@@ -315,6 +340,8 @@ function renderPacking() {
     <h2>Box ${box.id} · ${watch}</h2>
     <p class="sub">${box.active_count} in this box · ${state.product_count} products trained</p>
     ${counts}
+    ${inventoryHtml(box)}
+    ${eventHtml(box)}
     ${lines}
     ${historyHtml()}`;
 }
@@ -699,6 +726,23 @@ document.body.addEventListener("click", async (event) => {
   }
   if (action === "diag") return showDiagnostics();
   if (action === "accuracy") return showAccuracy();
+  if (action === "inv-remove") return act(`/api/inventory/${button.dataset.id}/remove`, { method: "POST" });
+  if (action === "inv-delete") return act(`/api/inventory/${button.dataset.id}/delete`, { method: "POST" });
+  if (action === "inv-reassign") {
+    const id = button.dataset.id;
+    return showModal(`
+      <h2>Which product is this?</h2>
+      <div class="choices">${(state.products || []).map((product) =>
+        `<button type="button" data-act="inv-pick" data-item="${id}" data-id="${product.id}">${esc(product.name)}</button>`).join("") || "<p>No products are trained yet.</p>"}</div>
+      <div class="row"><button type="button" class="quiet" data-act="modal-close">Cancel</button></div>`);
+  }
+  if (action === "inv-pick") {
+    closeModal();
+    return act(`/api/inventory/${button.dataset.item}/reassign`, {
+      method: "POST",
+      body: JSON.stringify({ product_id: Number(button.dataset.id) }),
+    });
+  }
   if (action === "quad") {
     quadPoints = [];
     calibrating = "quad";
@@ -819,8 +863,10 @@ async function showDiagnostics() {
     ).join("");
     showModal(`
       <h2>Diagnostics</h2>
-      <p>GPU numbers below are from this PC. A machine with no NVIDIA driver stays on CPU. The Quadro path was not timed on the build machine.</p>
+      <p>GPU numbers below are from this PC. CUDA 12 needs an NVIDIA driver of 527.41 or newer. This build machine has no GPU, so a CUDA time was not measured.</p>
       <ul>${line("embedder")}${line("hands")}${line("segmenter")}</ul>
+      <p>${esc((providers.gpu && providers.gpu.driver) ? `NVIDIA driver ${providers.gpu.driver}` : "NVIDIA driver was not read.")}${providers.gpu && providers.gpu.cuda12 ? " CUDA 12 can run." : ""}</p>
+      ${providers.gpu && providers.gpu.message ? `<p class="warn">${esc(providers.gpu.message)}</p>` : ""}
       <p>${esc((providers.segmenter && providers.segmenter.note) || "")}</p>
       <div class="shots">${crops || "<p>No crops yet. Pack or test an item first.</p>"}</div>
       <div class="row">

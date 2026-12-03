@@ -19,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
+from sis.nvidia import driver_supports_cuda12, gpu_status, read_driver_version
+
 try:
     import onnxruntime as ort
 except ImportError:  # pragma: no cover
@@ -140,7 +142,11 @@ def _attempts(model: Path) -> list[tuple[list, str]]:
         return []
     available = set(ort.get_available_providers())
     plan: list[tuple[list, str]] = []
-    cuda_ok = "CUDAExecutionProvider" in available and probe_provider("CUDAExecutionProvider", model)
+    cuda_ok = (
+        "CUDAExecutionProvider" in available
+        and driver_supports_cuda12(read_driver_version())
+        and probe_provider("CUDAExecutionProvider", model)
+    )
     dml_ok = "DmlExecutionProvider" in available and probe_provider("DmlExecutionProvider", model)
     ov_ok = "OpenVINOExecutionProvider" in available and probe_provider("OpenVINOExecutionProvider", model)
     if cuda_ok:

@@ -22,7 +22,7 @@ When it finishes, Edge or Chrome should open the station. If it does not, open E
 
 The installer installs the Visual C++ 2015-2022 x64 runtime, then checks that `import onnxruntime` works. It is pinned to onnxruntime 1.22.0. Version 1.32.0 failed on a PC that still had Visual C++ 14.0.24212 (`DLL load failed while importing onnxruntime_pybind11_state`). If that import still fails, the installer stops with ERROR. It does not leave the station guessing from color alone.
 
-If `nvidia-smi` is missing, the NVIDIA driver is not installed and the Quadro is not used. The CPU runtime stays. Do not expect a GPU until the driver is installed.
+`nvidia-smi` is looked up on PATH, in `C:\Windows\System32`, and in `C:\Program Files\NVIDIA Corporation\NVSMI`. CUDA 12 is installed only when the driver is 527.41 or newer. The P1000's 391.33 driver is too old: the page and Diagnose both say **Update the NVIDIA driver**, and recognition stays on CPU.
 
 The station logs a name only after the hand is gone, the picture has settled, and a saved photo lines up with the new crop. Otherwise the line stays unrecognized. A red banner, **Recognition model not loaded**, means it will not name anything.
 

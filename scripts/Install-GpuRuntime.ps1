@@ -8,14 +8,23 @@ function Install-GpuRuntime {
     param([Parameter(Mandatory = $true)][string]$Python)
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+    . (Join-Path $PSScriptRoot 'Find-NvidiaSmi.ps1')
+    $smi = Find-NvidiaSmi
     if (-not $smi) {
-        Write-Host "nvidia-smi was not found. The NVIDIA driver is probably not installed, so the Quadro is not used."
-        Write-Host "Leaving the pinned CPU runtime (onnxruntime 1.22.0). DirectML is not swapped in, because replacing a working runtime is how recognition silently died."
+        Write-Host "nvidia-smi was not found on PATH, in System32, or in C:\Program Files\NVIDIA Corporation\NVSMI."
+        Write-Host "Update the NVIDIA driver if a Quadro is installed. Recognition stays on CPU."
         $ErrorActionPreference = $previous
         return
     }
-    $info = & nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv,noheader 2>$null
+    $driver = Get-NvidiaDriverVersion -Smi $smi
+    Write-Host "NVIDIA driver: $driver (from $smi)"
+    if (-not (Test-Cuda12Driver $driver)) {
+        Write-Host "This driver is older than 527.41. CUDA 12 cannot run. Update the NVIDIA driver."
+        Write-Host "Recognition stays on CPU."
+        $ErrorActionPreference = $previous
+        return
+    }
+    $info = & $smi --query-gpu=name,compute_cap,memory.total --format=csv,noheader 2>$null
     if (-not $info) {
         Write-Host "nvidia-smi did not list a GPU. Recognition stays on CPU."
         $ErrorActionPreference = $previous

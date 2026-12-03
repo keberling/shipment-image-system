@@ -59,6 +59,7 @@ class StableScene:
         self.phase = "waiting"
         self._prev = None
         self._stable = None
+        self._empty = None
         self._count = 0
         self._reported = False
 
@@ -66,6 +67,7 @@ class StableScene:
         sig = signature(bgr, (self.config.width, self.config.height))
         self._prev = sig
         self._stable = sig.copy()
+        self._empty = sig.copy()
         self._count = 0
         self._reported = True
         self.phase = "watching"
@@ -102,6 +104,17 @@ class StableScene:
         events = self._events(sig, self._stable)
         self._stable = sig.copy()
         self.phase = "watching"
+        return events
+
+    def foreground(self, bgr: np.ndarray) -> list[SceneEvent]:
+        """Objects relative to the empty box, not relative to the last change."""
+        if self._empty is None or bgr is None or bgr.size == 0:
+            return []
+        current = signature(bgr, (self.config.width, self.config.height))
+        mask = _mask(current, self._empty, self.config.obj_pixel)
+        events = []
+        for x, y, w, h, ratio, component in _blobs(mask, self.config.min_area, self.config.max_area):
+            events.append(SceneEvent("item_added", (x, y, w, h), ratio, component))
         return events
 
     def _events(self, current: np.ndarray, previous: np.ndarray) -> list[SceneEvent]:
