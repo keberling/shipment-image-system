@@ -172,6 +172,8 @@ class Pipeline:
                 "Some saved photos don't match this model and were skipped. Retrain those products.",
                 "warn",
             )
+        # Read once at startup. public_state only returns this dict.
+        self.gpu = gpu_status()
 
     # ----- lifecycle -------------------------------------------------------
 
@@ -1374,7 +1376,7 @@ class Pipeline:
             },
             "vram_limit_mb": 2500,
             "gpu_measured_here": False,
-            "gpu": gpu_status(),
+            "gpu": self.gpu,
         }
 
     def _load_matcher(self) -> int:

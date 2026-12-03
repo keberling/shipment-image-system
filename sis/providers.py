@@ -19,7 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
-from sis.nvidia import driver_supports_cuda12, gpu_status, read_driver_version
+from sis.nvidia import driver_supports_cuda12, read_driver_version
+from sis.procutil import no_window
 
 try:
     import onnxruntime as ort
@@ -83,6 +84,7 @@ def probe_provider(name: str, model: Path, timeout: float = 45.0) -> bool:
             timeout=timeout,
             capture_output=True,
             check=False,
+            **no_window(),
         )
         ok = proc.returncode == 0
     except (OSError, subprocess.TimeoutExpired) as exc:

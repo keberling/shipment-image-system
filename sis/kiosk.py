@@ -18,6 +18,7 @@ from pathlib import Path
 
 from sis.config import Settings
 from sis.logsetup import configure_logging
+from sis.procutil import no_window
 
 
 def health_ok(url: str, timeout: float = 2.0) -> bool:
@@ -57,10 +58,10 @@ def browser_command(url: str) -> list[str] | None:
 
 
 def spawn_browser(command: list[str]) -> subprocess.Popen:
-    flags = 0
+    extra = 0
     if sys.platform.startswith("win"):
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-    return subprocess.Popen(command, creationflags=flags, close_fds=True)
+        extra = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+    return subprocess.Popen(command, close_fds=True, **no_window(extra))
 
 
 def main() -> int:

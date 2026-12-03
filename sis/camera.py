@@ -5,13 +5,20 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from sis.procutil import no_window
 from sis.sprites import render_station
+
+# Camera enumeration opens devices and, on Windows, may start PowerShell.
+# Cache it. The state poll must never call list_cameras.
+_CAMERA_TTL = 120.0
+_CAMERA_CACHE: dict[tuple, tuple[float, list]] = {}
 
 
 class FrameSource:
@@ -246,8 +253,6 @@ def _windows_friendly_names() -> list[str]:
     except Exception:
         pass
     try:
-        import subprocess
-
         script = (
             "Get-CimInstance Win32_PnPEntity | "
             "Where-Object { $_.PNPClass -eq 'Camera' -or $_.PNPClass -eq 'Image' } | "
@@ -259,6 +264,7 @@ def _windows_friendly_names() -> list[str]:
             text=True,
             timeout=8,
             check=False,
+            **no_window(),
         )
         names = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
         return names
@@ -267,12 +273,23 @@ def _windows_friendly_names() -> list[str]:
 
 
 def list_cameras(active_index: int | None = None, active_ok: bool = False) -> list[dict]:
-    """Cameras the operator can pick. Does not steal the camera already in use."""
+    """Cameras the operator can pick. Does not steal the camera already in use.
+
+    Cached for two minutes. Not called from /api/state.
+    """
+    key = (active_index, bool(active_ok), sys.platform)
+    cached = _CAMERA_CACHE.get(key)
+    now = time.monotonic()
+    if cached is not None and now - cached[0] < _CAMERA_TTL:
+        return cached[1]
     if sys.platform == "win32":
-        return _list_windows(active_index, active_ok)
-    if sys.platform.startswith("linux"):
-        return _list_linux(active_index, active_ok)
-    return _list_probed(capture_backend(), 6, active_index, active_ok)
+        found = _list_windows(active_index, active_ok)
+    elif sys.platform.startswith("linux"):
+        found = _list_linux(active_index, active_ok)
+    else:
+        found = _list_probed(capture_backend(), 6, active_index, active_ok)
+    _CAMERA_CACHE[key] = (now, found)
+    return found
 
 
 def _list_linux(active_index: int | None, active_ok: bool) -> list[dict]:
@@ -347,6 +364,7 @@ def _probe_webcam(index: int, timeout: float = 8.0) -> bool:
             timeout=timeout,
             capture_output=True,
             check=False,
+            **no_window(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False

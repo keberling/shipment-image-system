@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+from sis.procutil import CREATE_NEW_PROCESS_GROUP, no_window
 
 
 def launch_update(root: Path) -> str:
@@ -47,6 +50,7 @@ def _launch_linux(root: Path, script: Path, log_path: Path) -> None:
             stdout=log,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
+            **no_window(),
         )
     except FileNotFoundError:
         completed = None
@@ -61,6 +65,7 @@ def _launch_linux(root: Path, script: Path, log_path: Path) -> None:
         stdout=log,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
+        **no_window(),
     )
 
 
@@ -70,7 +75,6 @@ def _launch_windows(script: Path, log_path: Path) -> None:
     system_root = os.environ.get("SystemRoot", r"C:\Windows")
     powershell = str(Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
     log = open(log_path, "ab")
-    flags = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     subprocess.Popen(
         [
             powershell,
@@ -81,9 +85,9 @@ def _launch_windows(script: Path, log_path: Path) -> None:
             str(script),
         ],
         cwd=str(script.parent),
-        creationflags=flags,
         stdout=log,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
         close_fds=False,
+        **no_window(CREATE_NEW_PROCESS_GROUP),
     )

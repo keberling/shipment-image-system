@@ -9,7 +9,7 @@ from sis.updates import check_update, default_source, normalize_source, write_so
 def test_version_file_matches_package():
     text = Path("VERSION").read_text(encoding="utf-8").strip()
     assert text == __version__
-    assert text == "0.4.2"
+    assert text == "0.4.3"
 
 
 def test_default_source_is_the_public_github_zip():

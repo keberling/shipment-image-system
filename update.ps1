@@ -75,9 +75,10 @@ function Test-Health {
 }
 
 function Invoke-Robo([string]$From, [string]$To, [switch]$Mirror) {
+    # /IS /IT replace a file even when a hand edit made the installed copy newer.
     $xd = @('data', '.venv', 'backups', '.git')
-    $args = @($From, $To, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XD') + $xd
-    if ($Mirror) { $args = @($From, $To, '/MIR', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XD') + $xd }
+    $args = @($From, $To, '/E', '/IS', '/IT', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XD') + $xd
+    if ($Mirror) { $args = @($From, $To, '/MIR', '/IS', '/IT', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XD') + $xd }
     & robocopy @args | Out-Null
     if ($LASTEXITCODE -ge 8) {
         Fail "Copying files failed (robocopy exit $LASTEXITCODE). Your backup was not deleted."
