@@ -8,9 +8,9 @@ from sis.migrate import migrate
 
 def test_baseline_migration_is_idempotent(tmp_path: Path):
     database = Database(tmp_path / "sis.sqlite")
-    assert database.schema_version() == 2
+    assert database.schema_version() == 3
     database.close()
     again = Database(tmp_path / "sis.sqlite")
-    assert again.schema_version() == 2
+    assert again.schema_version() == 3
     again.close()
-    assert migrate(tmp_path) == 2
+    assert migrate(tmp_path) == 3

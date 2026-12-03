@@ -162,6 +162,14 @@ class Database:
                     ("item candidates", _now()),
                 )
                 self.conn.commit()
+            current = 2
+        if current < 3:
+            with self.lock:
+                self.conn.execute(
+                    "INSERT INTO schema_migrations(version, name, applied_at) VALUES(3, ?, ?)",
+                    ("open-set recognition", _now()),
+                )
+                self.conn.commit()
 
     def get_setting(self, key: str, default=None):
         with self.lock:

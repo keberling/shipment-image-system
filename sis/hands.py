@@ -66,6 +66,15 @@ def _nms(hits: list[HandHit], iou: float = 0.3) -> list[HandHit]:
     return [hits[int(i)] for i in flat]
 
 
+def skin_fraction(bgr: np.ndarray) -> float:
+    """Share of the picture that is skin-colored. Cardboard is outside this range."""
+    if bgr is None or bgr.size == 0 or bgr.ndim != 3:
+        return 0.0
+    ycrcb = cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb)
+    skin = cv2.inRange(ycrcb, (0, 145, 77), (255, 180, 114))
+    return float((skin > 0).mean())
+
+
 def border_arm_boxes(bgr: np.ndarray) -> list[HandHit]:
     """An arm entering from the edge. Skin color alone is not enough."""
     if bgr is None or bgr.size == 0 or bgr.ndim != 3:

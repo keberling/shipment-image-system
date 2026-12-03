@@ -20,6 +20,12 @@ The same steps are in `bootstrap.ps1` if you would rather save a file than paste
 
 When it finishes, Edge or Chrome should open the station. If it does not, open Edge and go to `http://127.0.0.1:8741/`.
 
+The installer installs the Visual C++ 2015-2022 x64 runtime, then checks that `import onnxruntime` works. It is pinned to onnxruntime 1.22.0. Version 1.32.0 failed on a PC that still had Visual C++ 14.0.24212 (`DLL load failed while importing onnxruntime_pybind11_state`). If that import still fails, the installer stops with ERROR. It does not leave the station guessing from color alone.
+
+If `nvidia-smi` is missing, the NVIDIA driver is not installed and the Quadro is not used. The CPU runtime stays. Do not expect a GPU until the driver is installed.
+
+The station logs a name only after the hand is gone, the picture has settled, and a saved photo lines up with the new crop. Otherwise the line stays unrecognized. A red banner, **Recognition model not loaded**, means it will not name anything.
+
 The installer starts the station itself, then waits until http://127.0.0.1:8741/api/health answers, then opens Edge or Chrome. You can close the PowerShell window. The program is `pythonw.exe`, which has no console, so closing that window does not stop it. Logs are `C:\sis\data\logs\app.log` and `C:\sis\data\logs\install.log`. If the page does not open, run:
 
 ```text

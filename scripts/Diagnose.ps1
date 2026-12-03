@@ -65,9 +65,12 @@ Add-Line ("python:  " + $python + " exists=" + (Test-Path -LiteralPath $python))
 if (Test-Path -LiteralPath $python) {
     $version = & $python -c "import sys; print(sys.version); print(sys.executable)"
     foreach ($row in $version) { Add-Line $row }
-    Add-Line "-- onnxruntime providers --"
-    $providers = & $python -c "import onnxruntime as o; print('\n'.join(o.get_available_providers()))"
-    foreach ($row in $providers) { Add-Line $row }
+    Add-Line "-- onnxruntime import --"
+    $imported = & $python -c "import onnxruntime as o; print(o.__version__); print('\n'.join(o.get_available_providers()))" 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Add-Line "ERROR: import onnxruntime failed. Recognition must not guess names until this imports."
+    }
+    foreach ($row in $imported) { Add-Line ([string]$row) }
 }
 Add-Line ""
 

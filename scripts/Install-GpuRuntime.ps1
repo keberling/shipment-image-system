@@ -10,15 +10,8 @@ function Install-GpuRuntime {
     $ErrorActionPreference = 'Continue'
     $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
     if (-not $smi) {
-        Write-Host "No nvidia-smi. Trying DirectML for an Intel GPU, then CPU."
-        & $Python -m pip install "onnxruntime-directml==1.22.0"
-        if ($LASTEXITCODE -ne 0) {
-            & $Python -m pip install onnxruntime-directml
-        }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "DirectML is not available. Recognition stays on CPU."
-            & $Python -m pip install "onnxruntime>=1.18"
-        }
+        Write-Host "nvidia-smi was not found. The NVIDIA driver is probably not installed, so the Quadro is not used."
+        Write-Host "Leaving the pinned CPU runtime (onnxruntime 1.22.0). DirectML is not swapped in, because replacing a working runtime is how recognition silently died."
         $ErrorActionPreference = $previous
         return
     }
@@ -50,7 +43,7 @@ function Install-GpuRuntime {
     & $Python -m pip install "onnxruntime-gpu==1.22.0" "nvidia-cuda-runtime-cu12" "nvidia-cublas-cu12" "nvidia-cudnn-cu12" "nvidia-cuda-nvrtc-cu12" "nvidia-cufft-cu12" "nvidia-curand-cu12"
     if ($LASTEXITCODE -ne 0) {
         Write-Host "The GPU runtime did not install. Restoring the CPU runtime."
-        & $Python -m pip install "onnxruntime>=1.18"
+        & $Python -m pip install "onnxruntime==1.22.0"
     } else {
         Write-Host "CUDA runtime wheels are installed. A separate CUDA toolkit is not required."
     }

@@ -19,6 +19,7 @@ function showingTraining() {
   return uiMode === "training" || Boolean(state && state.training);
 }
 let calibrating = false;
+let quadPoints = [];
 let drag = null;
 let seenItems = new Set();
 let primed = false;
@@ -146,6 +147,7 @@ function layoutFrame() {
 
 function phaseLabel(phase, watching) {
   if (phase === "hand") return "Hand detected, waiting...";
+  if (phase === "analyzing") return "Analyzing";
   if (state && state.training) {
     if (phase === "motion") return "Turn it";
     if (phase === "settling") return "Hold still";
@@ -166,6 +168,12 @@ function renderChrome() {
     ? "Demo feed"
     : `${(state.camera_backend || "camera").toUpperCase()} ${state.camera_index ?? ""}`.trim();
   $("cam-chip").textContent = state.camera_ok ? cam : "No camera";
+  const modelBanner = $("model-banner");
+  if (modelBanner) {
+    const missing = state.model_ready === false;
+    modelBanner.hidden = !missing;
+    modelBanner.textContent = missing ? "Recognition model not loaded" : "";
+  }
   $("version").textContent = state.version ? `v${state.version}` : "";
   $("fps").textContent = state.fps ? `${state.fps.toFixed(0)} fps` : "– fps";
   const phase = $("phase");
@@ -398,7 +406,7 @@ function renderDock() {
   const box = state.box;
   const start = box
     ? (state.watching
-        ? `<button type="button" data-act="rebaseline">Set current view as background</button>`
+        ? `<button type="button" data-act="rebaseline">New box</button>`
         : `<button type="button" class="primary" data-act="resume">Resume watching</button>`)
     : `<button type="button" class="primary" data-act="start">Start new box</button>`;
   const close = box ? `<button type="button" data-act="close-ask">Close box</button>` : "";
@@ -409,9 +417,11 @@ function renderDock() {
     ${start}
     ${close}
     <button type="button" data-act="cal">Mark box region</button>
+    <button type="button" data-act="quad">Four corners</button>
     <button type="button" data-act="cameras">Cameras</button>
     <button type="button" data-act="update-ask">Install update</button>
     <button type="button" data-act="diag">Diagnostics</button>
+    <button type="button" data-act="accuracy">Check accuracy</button>
     ${cam}`;
 }
 
@@ -688,6 +698,13 @@ document.body.addEventListener("click", async (event) => {
     });
   }
   if (action === "diag") return showDiagnostics();
+  if (action === "accuracy") return showAccuracy();
+  if (action === "quad") {
+    quadPoints = [];
+    calibrating = "quad";
+    setBanner({ text: "Click the four inside corners of the carton, in order.", level: "info" });
+    return;
+  }
   if (action === "res") {
     closeModal();
     return act("/api/camera/resolution", {
@@ -760,6 +777,29 @@ async function showProbe() {
       <h2>Test recognition</h2>
       <p>${esc(body.status)} ${body.name ? "· " + esc(body.name) : ""} · ${body.latency_ms} ms</p>
       <ul>${rows || "<li>Nothing is trained yet.</li>"}</ul>
+      <div class="row"><button type="button" class="quiet" data-act="modal-close">Close</button></div>`);
+  } catch (error) {
+    setBanner({ text: error.message, level: "warn" });
+  }
+}
+
+async function showAccuracy() {
+  try {
+    const body = await api("/api/accuracy");
+    if (!body.ready) {
+      setBanner({ text: body.error || "Recognition model not loaded", level: "warn" });
+      return;
+    }
+    const rows = (body.products || []).map((row) =>
+      `<li>${esc(row.name)}: ${row.correct}/${row.views} views recalled</li>`).join("");
+    const pairs = (body.pairs || []).map((pair) =>
+      `<li>${esc(pair.left)} can look like ${esc(pair.right)} (${pair.score})</li>`).join("");
+    showModal(`
+      <h2>Check accuracy</h2>
+      <p>Leave-one-out on the saved views. A name is not accepted in packing unless a saved photo lines up with the new crop.</p>
+      <ul>${rows || "<li>No trained views yet.</li>"}</ul>
+      <h3>Confusable pairs</h3>
+      <ul>${pairs || "<li>None in this check.</li>"}</ul>
       <div class="row"><button type="button" class="quiet" data-act="modal-close">Close</button></div>`);
   } catch (error) {
     setBanner({ text: error.message, level: "warn" });
@@ -850,6 +890,17 @@ function point(event) {
 }
 
 overlay.addEventListener("pointerdown", (event) => {
+  if (calibrating === "quad") {
+    quadPoints.push(point(event));
+    setBanner({ text: `Corner ${quadPoints.length} of 4.`, level: "info" });
+    if (quadPoints.length >= 4) {
+      const points = quadPoints.slice(0, 4);
+      quadPoints = [];
+      calibrating = false;
+      act("/api/roi", { method: "POST", body: JSON.stringify({ points }) });
+    }
+    return;
+  }
   if (!calibrating) return;
   drag = point(event);
   overlay.setPointerCapture(event.pointerId);

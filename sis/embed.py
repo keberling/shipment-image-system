@@ -146,24 +146,30 @@ class Embedder:
         """
         choice = profile if profile in ("auto", "fast", "accurate") else "fast"
         self.profile = choice
-        if choice == "accurate" and self.accurate_session is not None:
+        # auto uses DINOv2 when that file loaded. The small network is the fallback
+        # only when the strong file is missing. Color/HOG alone is never a recognizer.
+        use_dino = self.accurate_session is not None and choice in ("auto", "accurate")
+        if use_dino:
             self.engine = "accurate"
             self.model_name = "DINOv2-small"
             self.backend = self.accurate_provider
             self.note = self.accurate_note
+            self.neural_ready = True
+        elif self.fast_session is not None and choice != "accurate":
+            self.engine = "fast"
+            self.model_name = "MobileNetV3-Small + color"
+            self.backend = self.fast_provider
+            self.note = self.fast_note or "DINOv2 is not loaded. Using the smaller network, and only accepting a name when the photo lines up."
+            self.neural_ready = True
         else:
             self.engine = "fast"
-            if self.fast_session is not None:
-                self.model_name = "MobileNetV3-Small + color"
-                self.backend = self.fast_provider
-                self.note = self.fast_note
-            else:
-                self.model_name = "color + HOG"
-                self.backend = "CPU"
-                self.note = self.fast_note
+            self.model_name = "color + HOG"
+            self.backend = "CPU"
+            self.note = self.accurate_note or self.fast_note or "Recognition model not loaded"
+            self.neural_ready = False
         probe = self.embed(np.full((64, 64, 3), 120, np.uint8))
         self.dim = int(probe.shape[0])
-        self.signature = f"{self.engine}:{self.model_name}:prep3"
+        self.signature = f"{self.engine}:{self.model_name}:open4"
 
     @property
     def provider(self) -> str:

@@ -44,10 +44,20 @@ function Install-VcRedist {
             Write-Host "Visual C++ runtime is ready (exit $($proc.ExitCode))."
             return
         }
-        Write-Host "WARNING: The Visual C++ installer returned $($proc.ExitCode). Continuing. If pip later complains about a missing DLL, install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and run install.ps1 again."
+        Write-Host "WARNING: The Visual C++ installer returned $($proc.ExitCode). The import check later will stop the install if onnxruntime still cannot load."
     } catch {
-        Write-Host "WARNING: Could not install the Visual C++ runtime. Continuing. Details: $($_.Exception.Message)"
+        Write-Host "WARNING: Could not install the Visual C++ runtime. Details: $($_.Exception.Message)"
     }
+}
+
+function Test-OnnxRuntime([string]$Python) {
+    $output = & $Python -c "import onnxruntime as ort; print(ort.__version__)" 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "onnxruntime imports ($output)."
+        return $true
+    }
+    Write-Host "onnxruntime failed to import: $output"
+    return $false
 }
 
 function Enable-LongPaths {
@@ -157,6 +167,13 @@ if ($LASTEXITCODE -ne 0) {
     Fail "The Python packages did not install. opencv and onnxruntime need 64-bit Python 3.10 or newer wheels, plus the Visual C++ 2015-2022 x64 runtime. Check the internet connection. If the log mentions a missing DLL, install https://aka.ms/vs/17/release/vc_redist.x64.exe and run install.ps1 again."
 }
 Get-ChildItem -Path (Join-Path $Root '.venv') -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+if (-not (Test-OnnxRuntime $venvPy)) {
+    Write-Host "onnxruntime did not import. Installing the Visual C++ runtime again and retrying."
+    Install-VcRedist
+    if (-not (Test-OnnxRuntime $venvPy)) {
+        Fail "import onnxruntime failed. The usual cause is an old Visual C++ runtime (this PC had 14.0.24212). Install https://aka.ms/vs/17/release/vc_redist.x64.exe and run install.ps1 again. The station will not guess item names without this library. The error is in ${Root}\data\logs\install.log"
+    }
+}
 
 Step "Choosing CPU or the NVIDIA GPU (Quadro P1000 uses the CUDA 12 build)"
 . (Join-Path $Root 'scripts\Install-GpuRuntime.ps1')

@@ -48,6 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "version": __version__,
             "backend": pipe.embedder.backend,
             "model": pipe.embedder.model_name,
+            "model_ready": bool(pipe.embedder.neural_ready),
             "provider": pipe.embedder.provider,
             "camera": pipe.camera_kind,
         }
@@ -78,6 +79,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/box/rebaseline")
     def box_rebaseline() -> dict:
         return _call(app.state.pipeline.rebaseline) or {"ok": True}
+
+    @app.get("/api/accuracy")
+    def accuracy() -> dict:
+        return _call(app.state.pipeline.accuracy_report)
 
     @app.post("/api/roi")
     async def set_roi(request: Request) -> dict:

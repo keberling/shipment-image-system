@@ -24,6 +24,6 @@ install_gpu_runtime() {
       nvidia-cufft-cu12 \
       nvidia-curand-cu12; then
     echo "The GPU runtime did not install. Restoring the CPU runtime."
-    "$py" -m pip install "onnxruntime>=1.18" || true
+    "$py" -m pip install "onnxruntime==1.22.0" || true
   fi
 }

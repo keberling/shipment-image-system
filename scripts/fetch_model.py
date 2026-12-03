@@ -41,15 +41,23 @@ def sha256(path: Path) -> str:
 def download(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".partial")
-    print(f"downloading {url}")
-    request = urllib.request.Request(url, headers={"User-Agent": "shipment-image-system"})
-    with urllib.request.urlopen(request, timeout=120) as response, tmp.open("wb") as handle:
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            handle.write(chunk)
-    tmp.replace(dest)
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            print(f"downloading {url} (try {attempt})")
+            request = urllib.request.Request(url, headers={"User-Agent": "shipment-image-system"})
+            with urllib.request.urlopen(request, timeout=120) as response, tmp.open("wb") as handle:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+            tmp.replace(dest)
+            return
+        except Exception as exc:
+            last_error = exc
+            print(f"download failed: {exc}")
+    raise RuntimeError(last_error)
 
 
 def ensure(optional: bool = True) -> int:

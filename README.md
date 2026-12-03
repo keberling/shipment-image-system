@@ -24,7 +24,11 @@ Then open `http://127.0.0.1:8741/`. The longer setup notes, including the HP Z2 
 - An unrecognized line lists the top three names. One tap assigns that name and keeps the crop as training.
 - **Install update** checks the public repo and shows `Update available: old -> new` when the VERSION file moved. Photos and settings are backed up first and restored if the new version does not start.
 
-The version is `0.3.1`, in `VERSION` and in the app. Updates compare that file on the public repo. If the page does not open, run `powershell -ExecutionPolicy Bypass -File C:\sis\scripts\Diagnose.ps1` and read `C:\sis\data\logs`.
+The version is `0.4.0`, in `VERSION` and in the app. Updates compare that file on the public repo. If the page does not open, run `powershell -ExecutionPolicy Bypass -File C:\sis\scripts\Diagnose.ps1` and read `C:\sis\data\logs`.
+
+A name is logged only when the neural model is loaded, the hand is out of the box, the picture has settled, the embedding clears a margin, and a saved photo lines up (or a barcode matches). If any of that fails, the line says unrecognized and shows the closest names. It does not guess. If the red banner says **Recognition model not loaded**, nothing is identified: that means ONNX Runtime did not import, which on the first test PC was a missing Visual C++ update, not a bad camera. Color and HOG are not used as a silent substitute.
+
+DINOv2-small (about 85 MB) is the recognition model. The installer downloads it from Hugging Face and checks the checksum. It is not in the git repo. On this build machine one 224px embedding is about 45 ms on CPU. Five views plus the photo check stay under a couple of seconds here. It was not timed on the Quadro P1000. `onnxruntime` is pinned to 1.22.0 because 1.32.0 failed to import on that PC (`DLL load failed` against Visual C++ 14.0.24212). The installer installs the current Visual C++ 2015-2022 x64 runtime and refuses to finish if `import onnxruntime` still fails.
 
 ## Develop
 

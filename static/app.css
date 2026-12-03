@@ -164,6 +164,13 @@ main {
   text-transform: uppercase;
 }
 .phase.motion, .phase.settling, .phase.hand { color: var(--amber); border-color: var(--amber); }
+.model-banner {
+  margin: 0;
+  padding: 10px 16px;
+  background: #8f1d1d;
+  color: #fff8f4;
+  font-weight: 650;
+}
 .update-offer {
   margin: 0;
   padding: 8px 16px;

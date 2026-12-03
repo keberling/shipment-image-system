@@ -23,11 +23,13 @@ from sis.config import Settings
 from sis.db import Database
 from sis.detect import ChangeDetector, DetectConfig, SettleWatcher, foreground_bbox, signature
 from sis.embed import Embedder, as_bgr, l2
-from sis.hands import HandFinder, covers_item
+from sis.hands import HandFinder, covers_item, skin_fraction
 from sis.match import Matcher
 from sis.preprocess import augment_views, mask_regions, query_views, tight_product
 from sis.segment import Segmenter
 from sis.updates import default_source, normalize_source, write_source_file
+from sis.scene import StableScene, suppress_background
+from sis.verify import sharp_enough, verify_gallery
 from sis.sprites import (
     DEFAULT_ROI,
     SAMPLE_PRODUCTS,
@@ -85,6 +87,7 @@ class Pipeline:
         )
         self.detect_cfg = DetectConfig(settle_frames=settings.settle_frames)
         self.detector = ChangeDetector(self.detect_cfg)
+        self.scene = StableScene(self.detect_cfg)
         self.watcher = SettleWatcher(self.detect_cfg)
 
         self._vision_lock = threading.Lock()
@@ -307,41 +310,48 @@ class Pipeline:
         crop = self.crop_roi(frame)
         with self._vision_lock:
             self.detector.start(crop)
+            self.scene.reset(crop)
             self.phase = "watching"
+
+    def _hand_present(self, crop: np.ndarray) -> bool:
+        if self.hands.detect(crop):
+            return True
+        if skin_fraction(crop) >= 0.03:
+            return True
+        return False
 
     def _pack(self, frame: np.ndarray, box_id: int) -> None:
         crop = self.crop_roi(frame)
         started = time.perf_counter()
+        hand_started = time.perf_counter()
+        hand = self._hand_present(crop)
+        hands_ms = (time.perf_counter() - hand_started) * 1000.0
         with self._vision_lock:
-            events = self.detector.update(crop)
-            self.phase = self.detector.phase
+            events = self.scene.update(crop, hand)
+            self.phase = "hand" if hand else self.scene.phase
         detect_ms = (time.perf_counter() - started) * 1000.0
         self.last_latency["detect_ms"] = round(detect_ms, 3)
-        hand_started = time.perf_counter()
-        hits = self.hands.detect(crop)
-        self.last_latency["hands_ms"] = round((time.perf_counter() - hand_started) * 1000.0, 3)
-        self.hands_in_frame = bool(hits)
+        self.last_latency["hands_ms"] = round(hands_ms, 3)
+        self.hands_in_frame = hand
+        if hand:
+            if not str(self.message).startswith("Hand"):
+                self._note("Hand detected, waiting...", "warn")
+            return
         for event in events:
-            if event.kind == "scene_disturbed":
-                self._note(
-                    "Large change ignored. Take your hand out, or set the current view as the background.",
-                    "warn",
-                )
-                continue
             if event.kind == "item_removed":
                 self._note("Something left the box. Remove it from the list if you took an item out.", "warn")
                 continue
             if event.kind != "item_added":
                 continue
-            if self._hand_on_item(hits, event.bbox, crop.shape):
-                self.phase = "hand"
-                if not self.message.startswith("Hand detected"):
-                    self._note("Hand detected, waiting...", "warn")
-                continue
             mapped = self.map_crop(frame, event.bbox)
             if mapped is None:
                 continue
             image, bbox = mapped
+            x, y, w, h = event.bbox
+            local = event.mask[y : y + h, x : x + w]
+            if local.size:
+                image = suppress_background(image, local)
+            self.phase = "analyzing"
             self._recognize(box_id, image, bbox, detect_ms)
 
     def _recognize(self, box_id: int, image: np.ndarray, bbox: dict, detect_ms: float) -> dict:
@@ -360,14 +370,33 @@ class Pipeline:
         self._recog_ms.append(total)
 
         alt = result.alternatives[1] if len(result.alternatives) > 1 else None
-        if result.status in ("unknown", "empty"):
+        verified = False
+        inliers = 0
+        if not self.embedder.neural_ready:
+            display = "Recognition model not loaded"
+            status = "unknown"
+            product_id = None
+        elif result.status in ("unknown", "empty") or result.product_id is None:
             display = "Unrecognized item"
             status = "unknown"
             product_id = None
         else:
-            display = result.name or "Unrecognized item"
-            status = "matched" if result.status == "match" else "low_confidence"
-            product_id = result.product_id
+            verified, inliers = verify_gallery(prepared, self.shot_files(int(result.product_id)))
+            cutoff = 0.35
+            report = self.matcher.report or {}
+            if report.get("cutoff") is not None:
+                cutoff = max(0.35, float(report["cutoff"]) - 0.2)
+            margin_ok = self.matcher.product_count < 2 or float(result.margin) >= 0.06
+            score_ok = float(result.score) >= cutoff
+            if verified and score_ok and margin_ok:
+                display = result.name or "Unrecognized item"
+                status = "matched" if result.status == "match" else "low_confidence"
+                product_id = result.product_id
+            else:
+                display = "Unrecognized item"
+                status = "unknown"
+                product_id = None
+        self.last_latency["verify_inliers"] = inliers
 
         candidates = [
             {"product_id": alt.product_id, "name": alt.name, "score": round(float(alt.score), 3)}
@@ -487,7 +516,7 @@ class Pipeline:
         if frame is None:
             raise ValueError("No camera frame yet.")
         image = self._training_crop(frame)
-        if self.training_style != "hold" and self.hands.detect(image):
+        if self.training_style != "hold" and self._hand_present(image):
             self.phase = "hand"
             raise ValueError("Hand detected, waiting. Take your hand out of the box, then capture.")
         product = self._enroll(int(self.training["id"]), image, "training", dedupe=True)
@@ -503,7 +532,7 @@ class Pipeline:
             self.phase = "watching"
             return
         roi = self.crop_roi(frame)
-        hits = self.hands.detect(roi)
+        hits = self._hand_present(roi)
         self.hands_in_frame = bool(hits)
         with self._vision_lock:
             box = self.watcher.update(roi)
@@ -741,6 +770,21 @@ class Pipeline:
     # ----- camera and region ----------------------------------------------
 
     def set_roi(self, roi: dict) -> dict:
+        points = roi.get("points") if isinstance(roi, dict) else None
+        if isinstance(points, list) and len(points) >= 4:
+            try:
+                clean = [{"x": float(p["x"]), "y": float(p["y"])} for p in points[:4]]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("Each corner needs x and y.") from exc
+            xs = [p["x"] for p in clean]
+            ys = [p["y"] for p in clean]
+            roi = {
+                "x": min(xs),
+                "y": min(ys),
+                "w": max(xs) - min(xs),
+                "h": max(ys) - min(ys),
+                "points": clean,
+            }
         try:
             x, y, w, h = (float(roi[key]) for key in ("x", "y", "w", "h"))
         except (KeyError, TypeError, ValueError) as exc:
@@ -752,6 +796,8 @@ class Pipeline:
         w = min(max(w, 0.05), 1.0 - x)
         h = min(max(h, 0.05), 1.0 - y)
         self.roi = {"x": x, "y": y, "w": w, "h": h}
+        if isinstance(roi, dict) and roi.get("points"):
+            self.roi["points"] = roi["points"]
         self.db.set_setting("roi", self.roi)
         self.db.set_setting("roi_set", True)
         if self.watching and self.latest_frame is not None:
@@ -821,7 +867,82 @@ class Pipeline:
 
     def crop_roi(self, frame: np.ndarray) -> np.ndarray:
         x, y, rw, rh = self.roi_pixels(frame)
-        return frame[y : y + rh, x : x + rw].copy()
+        crop = frame[y : y + rh, x : x + rw].copy()
+        points = self.roi.get("points") if isinstance(self.roi, dict) else None
+        if not points or len(points) < 4:
+            return crop
+        height, width = frame.shape[:2]
+        poly = []
+        for point in points[:4]:
+            px = int(round(float(point["x"]) * width)) - x
+            py = int(round(float(point["y"]) * height)) - y
+            poly.append([px, py])
+        mask = np.zeros(crop.shape[:2], np.uint8)
+        cv2.fillConvexPoly(mask, np.array(poly, np.int32), 255)
+        blurred = cv2.GaussianBlur(crop, (0, 0), 21)
+        crop[mask == 0] = blurred[mask == 0]
+        return crop
+
+    def accuracy_report(self) -> dict:
+        if not self.embedder.neural_ready:
+            return {"ready": False, "error": "Recognition model not loaded"}
+        names = {int(p["id"]): p["name"] for p in self.db.list_products()}
+        groups: dict[int, list[np.ndarray]] = {}
+        for product_id, _name, vector in self.db.load_embeddings():
+            groups.setdefault(int(product_id), []).append(np.asarray(vector, dtype=np.float32))
+        labels = sorted(groups)
+        matrix = []
+        confused = []
+        rows = []
+        for product_id in labels:
+            vectors = groups[product_id]
+            correct = 0
+            total = 0
+            counts = {other: 0 for other in labels}
+            for index, vector in enumerate(vectors):
+                total += 1
+                best_id = None
+                best_score = -2.0
+                second = -2.0
+                query = vector / (np.linalg.norm(vector) + 1e-8)
+                for other_id, others in groups.items():
+                    scores = []
+                    for j, other in enumerate(others):
+                        if other_id == product_id and j == index:
+                            continue
+                        other_n = other / (np.linalg.norm(other) + 1e-8)
+                        scores.append(float(np.dot(query, other_n)))
+                    if not scores:
+                        continue
+                    top = max(scores)
+                    if top > best_score:
+                        second = best_score
+                        best_score = top
+                        best_id = other_id
+                    elif top > second:
+                        second = top
+                guess = best_id if best_id is not None else product_id
+                counts[guess] = counts.get(guess, 0) + 1
+                if guess == product_id:
+                    correct += 1
+                elif best_id is not None:
+                    confused.append({"left": names.get(product_id, str(product_id)), "right": names.get(best_id, str(best_id)), "score": round(best_score, 3)})
+            matrix.append([counts.get(other, 0) for other in labels])
+            rows.append({
+                "id": product_id,
+                "name": names.get(product_id, str(product_id)),
+                "views": total,
+                "correct": correct,
+                "recall": round(correct / total, 3) if total else None,
+            })
+        return {
+            "ready": True,
+            "labels": [names.get(item, str(item)) for item in labels],
+            "matrix": matrix,
+            "products": rows,
+            "pairs": confused[:12],
+            "warning": "A view that lands on the wrong name needs more sides, or the two products look alike.",
+        }
 
     def map_crop(self, frame: np.ndarray, box: tuple[int, int, int, int]) -> tuple[np.ndarray, dict] | None:
         rx, ry, rw, rh = self.roi_pixels(frame)
@@ -1202,6 +1323,8 @@ class Pipeline:
             "latency_p50": round(float(np.median(recog)), 2) if recog else None,
             "backend": self.embedder.backend,
             "model": self.embedder.model_name,
+            "model_ready": bool(self.embedder.neural_ready),
+            "model_note": self.embedder.note,
             "embed_dim": self.embedder.dim,
             "provider": self.embedder.provider,
             "providers": self.provider_report(),
