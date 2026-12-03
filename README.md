@@ -1,0 +1,39 @@
+# Shipment Image System
+
+A packing station for one mini PC. A webcam looks down into an open box. You teach it a product by showing the package (no long training run). When someone puts that product in a box, the station adds it to the list.
+
+Recognition stays on the PC. The first install may download Python and, if this PC has an NVIDIA GPU, a CUDA 12 runtime. After that, packing does not need the internet.
+
+Public source: <https://github.com/keberling/shipment-image-system>
+
+## Install on Windows 11 (Administrator PowerShell)
+
+Paste this one line. It downloads the public project, puts it in `C:\sis`, and installs it. No token and no git.
+
+```powershell
+$ErrorActionPreference='Stop'; $z=Join-Path $env:TEMP 'sis-main.zip'; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/keberling/shipment-image-system/archive/refs/heads/main.zip' -OutFile $z; $stage=Join-Path $env:TEMP 'sis-extract'; if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }; Expand-Archive -LiteralPath $z -DestinationPath $stage -Force; $src=(Get-ChildItem -LiteralPath $stage -Directory | Select-Object -First 1).FullName; New-Item -ItemType Directory -Force -Path 'C:\sis' | Out-Null; & robocopy $src 'C:\sis' /E /NFL /NDL /NJH /NJS /nc /ns /np; if ($LASTEXITCODE -ge 8) { throw "Could not copy the program to C:\sis (robocopy $LASTEXITCODE)" }; powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\sis\install.ps1'
+```
+
+Then open `http://127.0.0.1:8741/`. The longer setup notes, including the HP Z2 / Quadro P1000, are in [DEPLOY.md](DEPLOY.md).
+
+## Day to day
+
+- **Place it down** (the default) when you train. Set the product on the box floor and take your hand away. The station waits, then saves the crop you see in the thumbnail.
+- **Hold it up** if you have to keep hold of it. The hand is painted out of the crop before the photo is saved.
+- **Test recognition** shows the top matches for the current view.
+- An unrecognized line lists the top three names. One tap assigns that name and keeps the crop as training.
+- **Install update** checks the public repo and shows `Update available: old -> new` when the VERSION file moved. Photos and settings are backed up first and restored if the new version does not start.
+
+The version is `0.3.0`, in `VERSION` and in the app. Updates compare that file on the public repo.
+
+## Develop
+
+```text
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python scripts/fetch_model.py --ensure
+.venv/bin/python -m sis
+.venv/bin/pytest
+```
+
+The page is `http://127.0.0.1:8741/`. Tests do not need a webcam. The small MobileNet file and the palm detector are in `models/`. DINOv2-small and U2-Netp download on install if you want the Accurate setting; the checksum skips them when they are already correct.

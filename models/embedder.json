@@ -1,0 +1,12 @@
+{
+  "name": "tf_mobilenetv3_small_minimal_100",
+  "source": "https://github.com/onnx/models/raw/main/Computer_Vision/tf_mobilenetv3_small_minimal_100_Opset17_timm/tf_mobilenetv3_small_minimal_100_Opset17.onnx",
+  "note": "Classifier removed. Output is the 1024-d penultimate vector (Flatten after conv_head).",
+  "input": "x",
+  "size": 224,
+  "color": "RGB",
+  "mean": [0.485, 0.456, 0.406],
+  "std": [0.229, 0.224, 0.225],
+  "opset": 17,
+  "license": "Apache-2.0"
+}

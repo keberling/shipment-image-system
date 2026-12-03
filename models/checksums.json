@@ -1,0 +1,24 @@
+{
+  "embedder.onnx": {
+    "sha256": "1abf4ce7fa7182c82063d03d07102bd8cfacc4f877fe3dacf1fd2f723890e833",
+    "url": "",
+    "note": "Bundled MobileNetV3-Small embedding. Already in the repo."
+  },
+  "palm.onnx": {
+    "sha256": "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c",
+    "url": "https://huggingface.co/opencv/palm_detection_mediapipe/resolve/main/palm_detection_mediapipe_2023feb.onnx",
+    "note": "Bundled MediaPipe palm detector, Apache-2.0, about 4 MB."
+  },
+  "dinov2-small.onnx": {
+    "sha256": "f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a",
+    "url": "https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/model.onnx",
+    "optional": true,
+    "note": "Accurate embedder, about 85 MB. Downloaded once. Not used unless Accurate is selected."
+  },
+  "u2netp.onnx": {
+    "sha256": "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+    "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+    "optional": true,
+    "note": "Small background-removal model, about 4 MB. Live path uses it only on a fast GPU."
+  }
+}

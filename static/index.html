@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#12110e" />
+  <title>Shipment Image System</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="32" height="32">
+          <rect x="3" y="3" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M8 13h16M8 19h10" stroke="currentColor" stroke-width="2"/>
+          <path d="M6 6h6M6 6v6M26 26h-6M26 26v-6" stroke="currentColor" stroke-width="2"/>
+        </svg>
+      </span>
+      <div>
+        <p class="eyebrow">Pack station</p>
+        <h1>Shipment Image System</h1>
+      </div>
+    </div>
+    <nav class="modes" aria-label="Mode">
+      <button type="button" id="mode-pack" class="mode is-on">Packing</button>
+      <button type="button" id="mode-train" class="mode">Training</button>
+    </nav>
+    <div class="top-meta">
+      <span id="cam-chip" class="chip">Camera</span>
+      <span id="version" class="mono dim"></span>
+      <span id="fps" class="mono dim">– fps</span>
+      <button type="button" id="mute" class="ghost" aria-pressed="false">Sound on</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner is-empty"></div>
+  <p id="update-offer" class="update-offer" hidden></p>
+
+  <main>
+    <section class="stage-wrap">
+      <div class="stage" id="stage">
+        <div class="viewport" id="viewport">
+          <img id="feed" alt="Live view looking down into the packing box" />
+          <div id="overlay" class="overlay">
+            <div id="roi" class="roi" hidden></div>
+            <div id="hit" class="hit" hidden></div>
+            <div id="drag" class="drag" hidden></div>
+          </div>
+          <p id="phase" class="phase">Connecting</p>
+        </div>
+      </div>
+      <div class="stage-foot">
+        <p id="latency" class="mono">Waiting for the camera…</p>
+        <p id="cal-hint" class="cal-hint" hidden>Drag a rectangle around the inside floor of the carton. Leave the flaps out.</p>
+      </div>
+      <div id="demo-bar" class="demo-bar" hidden></div>
+    </section>
+    <section id="panel" class="panel" aria-live="polite">
+      <p class="empty">Connecting to the station…</p>
+    </section>
+  </main>
+
+  <footer id="dock" class="dock"></footer>
+  <div id="modal" class="modal" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

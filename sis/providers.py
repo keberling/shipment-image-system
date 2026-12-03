@@ -1,0 +1,121 @@
+"""ONNX Runtime sessions.
+
+The packing PC is an HP Z2 with a Quadro P1000 (Pascal, compute 6.1, 4 GB).
+CUDA 13 removed Pascal, so install.ps1 pins the CUDA 12 build of
+onnxruntime-gpu and loads the pip CUDA/cuDNN wheels. This module asks for
+CUDA first, then DirectML, then OpenVINO, then CPU. Each session's CUDA
+arena is capped at 2.5 GB so a 4 GB card still has room for the 4K camera.
+
+Nothing here can see a GPU on a machine without one. The label then stays CPU.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+try:
+    import onnxruntime as ort
+except ImportError:  # pragma: no cover
+    ort = None
+
+
+VRAM_LIMIT_BYTES = 2_500_000_000
+_PRELOADED = False
+
+
+def preload_cuda_dlls() -> None:
+    """Load pip-installed CUDA/cuDNN DLLs. No-op on the CPU package."""
+    global _PRELOADED
+    if _PRELOADED or ort is None:
+        return
+    _PRELOADED = True
+    preload = getattr(ort, "preload_dlls", None)
+    if preload is None:
+        return
+    try:
+        preload(cuda=True, cudnn=True, msvc=True, directory="")
+    except Exception:
+        return
+
+
+def _dummy(input_meta) -> np.ndarray:
+    shape = []
+    for dim in input_meta.shape:
+        if isinstance(dim, int) and dim > 0:
+            shape.append(int(dim))
+        elif dim in ("height", "width"):
+            shape.append(224)
+        elif dim in ("num_channels", "channels"):
+            shape.append(3)
+        else:
+            shape.append(1)
+    if not shape:
+        shape = [1]
+    return np.zeros(shape, dtype=np.float32)
+
+
+def _pretty(provider: str) -> str:
+    if provider == "CUDAExecutionProvider":
+        return "CUDA"
+    if provider == "DmlExecutionProvider":
+        return "DirectML"
+    if provider == "OpenVINOExecutionProvider":
+        return "OpenVINO"
+    if provider == "CPUExecutionProvider":
+        return "CPU"
+    return provider or "CPU"
+
+
+def _attempts() -> list[tuple[list, str]]:
+    if ort is None:
+        return []
+    available = set(ort.get_available_providers())
+    plan: list[tuple[list, str]] = []
+    if "CUDAExecutionProvider" in available:
+        cuda = {
+            "device_id": 0,
+            "arena_extend_strategy": "kSameAsRequested",
+            "gpu_mem_limit": VRAM_LIMIT_BYTES,
+            "cudnn_conv_algo_search": "HEURISTIC",
+        }
+        plan.append(([("CUDAExecutionProvider", cuda), "CPUExecutionProvider"], "CUDA"))
+        plan.append((["CUDAExecutionProvider", "CPUExecutionProvider"], "CUDA"))
+    if "DmlExecutionProvider" in available:
+        plan.append((["DmlExecutionProvider", "CPUExecutionProvider"], "DirectML"))
+    if "OpenVINOExecutionProvider" in available:
+        plan.append(
+            (
+                [("OpenVINOExecutionProvider", {"device_type": "GPU"}), "CPUExecutionProvider"],
+                "OpenVINO",
+            )
+        )
+    plan.append((["CPUExecutionProvider"], "CPU"))
+    return plan
+
+
+def open_session(path: Path, threads: int = 2):
+    """Return (session, provider label, note). Falls back until one session runs."""
+    if ort is None:
+        raise RuntimeError("onnxruntime is not installed")
+    preload_cuda_dlls()
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = max(1, int(threads))
+    options.inter_op_num_threads = 1
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    errors: list[str] = []
+    for providers, label in _attempts():
+        try:
+            session = ort.InferenceSession(str(path), options, providers=providers)
+            meta = session.get_inputs()[0]
+            session.run(None, {meta.name: _dummy(meta)})
+            used = _pretty(session.get_providers()[0])
+            note = ""
+            if label != "CPU" and used == "CPU":
+                note = f"{label} was requested but the session is running on CPU."
+            return session, used, note
+        except Exception as exc:
+            errors.append(f"{label}: {exc}")
+    detail = "; ".join(errors) if errors else "no providers"
+    raise RuntimeError(f"Could not open {path.name} ({detail})")
