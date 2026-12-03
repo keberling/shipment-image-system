@@ -49,16 +49,34 @@ class Pipeline:
         self.settings = settings
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         self.db = Database(settings.data_dir / "sis.sqlite")
-        self.embedder = Embedder(
-            settings.model_path,
-            settings.classic_weight,
-            settings.ort_threads,
-            accurate_path=settings.accurate_path,
-        )
+        boot_note = ""
+        try:
+            self.embedder = Embedder(
+                settings.model_path,
+                settings.classic_weight,
+                settings.ort_threads,
+                accurate_path=settings.accurate_path,
+            )
+        except Exception as exc:
+            self.embedder = Embedder(None, 1.0, settings.ort_threads)
+            boot_note = "Recognition file did not load (" + str(exc) + "). Using the color descriptor."
         saved_profile = self.db.get_setting("embed_profile") or "auto"
-        self.embedder.use_profile(str(saved_profile))
-        self.hands = HandFinder(settings.palm_path, settings.ort_threads)
-        self.segmenter = Segmenter(settings.segment_path, settings.ort_threads)
+        try:
+            self.embedder.use_profile(str(saved_profile))
+        except Exception as exc:
+            self.embedder.use_profile("fast")
+            boot_note = boot_note or ("Recognition profile did not load (" + str(exc) + ").")
+        if boot_note:
+            self.embedder.note = boot_note
+        try:
+            self.hands = HandFinder(settings.palm_path, settings.ort_threads)
+        except Exception as exc:
+            self.hands = HandFinder(Path("models") / "missing-palm.onnx", settings.ort_threads)
+            self.hands.note = "Hand detector did not load (" + str(exc) + ")."
+        try:
+            self.segmenter = Segmenter(settings.segment_path, settings.ort_threads)
+        except Exception:
+            self.segmenter = Segmenter(Path("models") / "missing-segment.onnx", settings.ort_threads)
         self.matcher = Matcher(
             unknown=settings.unknown_threshold,
             unknown_raw=settings.unknown_threshold_raw,
@@ -116,10 +134,16 @@ class Pipeline:
             self.source: FrameSource = open_source(
                 kind, settings.camera_path, index, resolution=self.camera_resolution
             )
-        except RuntimeError as exc:
+        except Exception as exc:
             self.camera_error = str(exc)
             self.source = SyntheticSource()
-            self._note(str(exc), "warn")
+            self._note(
+                "The camera did not open. The station is up. Use Cameras, or the demo pictures. "
+                + str(exc),
+                "warn",
+            )
+        if self.embedder.note and not self.camera_error:
+            self._note(self.embedder.note, "warn")
         self.camera_kind = self.source.kind
         self.camera_index = index if self.source.kind == "webcam" else None
         first = self.source.read()

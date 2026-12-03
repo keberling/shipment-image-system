@@ -7,6 +7,11 @@ $ErrorActionPreference = 'Stop'
 function Fail([string]$Message) {
     Write-Host ""
     Write-Host "ERROR: $Message" -ForegroundColor Red
+    if ($script:Root) {
+        Write-Host "Installer log: $(Join-Path $script:Root 'data\logs\install.log')"
+        Write-Host "Station log:   $(Join-Path $script:Root 'data\logs\app.log')"
+    }
+    try { Stop-Transcript | Out-Null } catch { }
     exit 1
 }
 
@@ -105,8 +110,11 @@ if (-not (Test-Administrator)) {
     Fail "Run this in PowerShell as Administrator. Right-click PowerShell, choose Run as administrator, then run install.ps1 again."
 }
 
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script:Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = $script:Root
 Set-Location $Root
+New-Item -ItemType Directory -Force -Path (Join-Path $Root 'data\logs') | Out-Null
+try { Start-Transcript -Path (Join-Path $Root 'data\logs\install.log') -Append -Force | Out-Null } catch { }
 . (Join-Path $Root 'scripts\Resolve-Python.ps1')
 if (-not (Test-Path (Join-Path $Root 'requirements.txt'))) {
     Fail "install.ps1 must stay in the program folder. It is looking for requirements.txt next to itself and did not find it."
@@ -163,50 +171,43 @@ if ($LASTEXITCODE -ne 0) {
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'data'), (Join-Path $Root 'backups') | Out-Null
 Set-Content -Path (Join-Path $Root 'install.conf') -Value "PORT=8741" -Encoding ASCII
 
-Step "Creating the sign-in startup tasks (the station restarts if it crashes)"
-$svc = Join-Path $Root 'scripts\windows-service.ps1'
-$kiosk = Join-Path $Root 'scripts\windows-kiosk.ps1'
-if (-not (Test-Path $svc)) { Fail "Missing $svc. The program folder is incomplete." }
-
+Step "Creating the sign-in startup tasks (pythonw, not a console window)"
+. (Join-Path $Root 'scripts\StationLaunch.ps1')
 $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-Write-Host "Startup tasks will run for ${account} when that account signs in. They do not need an extra password prompt."
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
-$settings.ExecutionTimeLimit = 'PT0S'
-$principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
-$svcAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$svc`""
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
 try {
-    Register-ScheduledTask -TaskName 'ShipmentImageSystem' -Action $svcAction -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+    Register-StationTasks -Root $Root -Account $account
 } catch {
     Fail "Could not create the startup task for ${account}. Run install.ps1 as Administrator while signed in as the person who uses the station. Details: $($_.Exception.Message)"
 }
 
-$kioskAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$kiosk`""
+Step "Starting the station now (this window can close and the station keeps running)"
+$pythonw = Join-Path $Root '.venv\Scripts\pythonw.exe'
 try {
-    Register-ScheduledTask -TaskName 'ShipmentImageSystemKiosk' -Action $kioskAction -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+    $stationPid = Start-DetachedProcess -FilePath $pythonw -Arguments '-m sis' -WorkingDirectory $Root
 } catch {
-    Write-Host "WARNING: The station will run, but the full-screen browser task was not created. $($_.Exception.Message)"
+    Fail "The station did not start. $($_.Exception.Message)"
 }
-
-Step "Starting the station now"
-try {
-    Start-ScheduledTask -TaskName 'ShipmentImageSystem'
-} catch {
-    Write-Host "WARNING: The sign-in task did not start in this window. Starting the station directly. It will still start the next time ${account} signs in. $($_.Exception.Message)"
-    Start-Process -FilePath $venvPy -ArgumentList @('-m', 'sis') -WorkingDirectory $Root -WindowStyle Hidden
+Write-Host "Station process $stationPid is not attached to this window."
+$healthUrl = 'http://127.0.0.1:8741/api/health'
+if (-not (Wait-StationHealth -Url $healthUrl -Seconds 120)) {
+    Fail "The station process $stationPid did not answer $healthUrl within 2 minutes. Read the station log. Run scripts\Diagnose.ps1 for a full report."
 }
 try {
-    Start-ScheduledTask -TaskName 'ShipmentImageSystemKiosk'
+    $kioskPid = Start-DetachedProcess -FilePath $pythonw -Arguments '-m sis.kiosk' -WorkingDirectory $Root
+    Write-Host "Full-screen browser watcher is process $kioskPid."
 } catch {
-    Write-Host "WARNING: The full-screen browser did not start. The page is still http://127.0.0.1:8741/ - open it in Edge."
+    Write-Host "WARNING: The page is up, but the full-screen browser did not start. Open http://127.0.0.1:8741/ in Edge. $($_.Exception.Message)"
 }
 
 Write-Host ""
-Write-Host "Installed for $env:USERNAME." -ForegroundColor Green
-Write-Host "The station starts when this account signs in, and restarts if it crashes."
-Write-Host "Page: http://127.0.0.1:8741/"
+Write-Host "The station is running at http://127.0.0.1:8741/" -ForegroundColor Green
+Write-Host "Installed for $account."
+Write-Host "It also starts when that account signs in, and the task restarts it if it crashes."
 Write-Host "Photos and settings: ${Root}\data"
+Write-Host "Logs: ${Root}\data\logs\app.log and ${Root}\data\logs\install.log"
+Write-Host "If something looks wrong: powershell -ExecutionPolicy Bypass -File `"${Root}\scripts\Diagnose.ps1`""
 Write-Host "To open full screen at every boot without a password: press Win+R, type netplwiz, uncheck 'Users must enter a user name and password', and follow the prompts."
 Write-Host "To update later:  powershell -ExecutionPolicy Bypass -File `"${Root}\update.ps1`""
 Write-Host "To remove startup: powershell -ExecutionPolicy Bypass -File `"${Root}\uninstall.ps1`""
 Write-Host "To stop only the full-screen browser from coming back, create an empty file: ${Root}\data\kiosk.off"
+try { Stop-Transcript | Out-Null } catch { }

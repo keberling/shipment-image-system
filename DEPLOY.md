@@ -20,6 +20,14 @@ The same steps are in `bootstrap.ps1` if you would rather save a file than paste
 
 When it finishes, Edge or Chrome should open the station. If it does not, open Edge and go to `http://127.0.0.1:8741/`.
 
+The installer starts the station itself, then waits until http://127.0.0.1:8741/api/health answers, then opens Edge or Chrome. You can close the PowerShell window. The program is `pythonw.exe`, which has no console, so closing that window does not stop it. Logs are `C:\sis\data\logs\app.log` and `C:\sis\data\logs\install.log`. If the page does not open, run:
+
+```text
+powershell -ExecutionPolicy Bypass -File C:\sis\scripts\Diagnose.ps1
+```
+
+That writes `C:\sis\data\logs\diagnose.txt`.
+
 ### If the command prints ERROR
 
 Read the ERROR line. The usual causes:

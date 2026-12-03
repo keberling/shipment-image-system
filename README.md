@@ -24,7 +24,7 @@ Then open `http://127.0.0.1:8741/`. The longer setup notes, including the HP Z2 
 - An unrecognized line lists the top three names. One tap assigns that name and keeps the crop as training.
 - **Install update** checks the public repo and shows `Update available: old -> new` when the VERSION file moved. Photos and settings are backed up first and restored if the new version does not start.
 
-The version is `0.3.0`, in `VERSION` and in the app. Updates compare that file on the public repo.
+The version is `0.3.1`, in `VERSION` and in the app. Updates compare that file on the public repo. If the page does not open, run `powershell -ExecutionPolicy Bypass -File C:\sis\scripts\Diagnose.ps1` and read `C:\sis\data\logs`.
 
 ## Develop
 

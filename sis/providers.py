@@ -11,6 +11,10 @@ Nothing here can see a GPU on a machine without one. The label then stays CPU.
 
 from __future__ import annotations
 
+import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +27,69 @@ except ImportError:  # pragma: no cover
 
 VRAM_LIMIT_BYTES = 2_500_000_000
 _PRELOADED = False
+_PROBE: dict[str, bool] = {}
+log = logging.getLogger("sis.providers")
+
+# A bad CUDA/DirectML DLL can abort the process instead of raising.
+# The probe runs in a child. If that child dies, this process still starts on CPU.
+_PROBE_CODE = """
+import sys
+import onnxruntime as ort
+path, provider = sys.argv[1], sys.argv[2]
+preload = getattr(ort, "preload_dlls", None)
+if preload is not None and provider == "CUDAExecutionProvider":
+    try:
+        preload(cuda=True, cudnn=True, msvc=True, directory="")
+    except Exception:
+        pass
+options = ort.SessionOptions()
+options.intra_op_num_threads = 1
+options.inter_op_num_threads = 1
+session = ort.InferenceSession(path, options, providers=[provider, "CPUExecutionProvider"])
+if session.get_providers()[0] != provider:
+    sys.exit(2)
+meta = session.get_inputs()[0]
+shape = []
+for dim in meta.shape:
+    if isinstance(dim, int) and dim > 0:
+        shape.append(int(dim))
+    elif dim in ("height", "width"):
+        shape.append(224)
+    elif dim in ("num_channels", "channels"):
+        shape.append(3)
+    else:
+        shape.append(1)
+import numpy as np
+session.run(None, {meta.name: np.zeros(shape, dtype=np.float32)})
+sys.exit(0)
+"""
+
+
+def reset_provider_cache() -> None:
+    _PROBE.clear()
+
+
+def probe_provider(name: str, model: Path, timeout: float = 45.0) -> bool:
+    """True only if a child process can run one inference on this provider."""
+    if os.environ.get("SIS_ORT_CPU") == "1":
+        return False
+    if name in _PROBE:
+        return _PROBE[name]
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _PROBE_CODE, str(model), name],
+            timeout=timeout,
+            capture_output=True,
+            check=False,
+        )
+        ok = proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("provider %s probe failed: %s", name, exc)
+        ok = False
+    if not ok:
+        log.warning("provider %s will not be used. Recognition stays on CPU if nothing else works.", name)
+    _PROBE[name] = ok
+    return ok
 
 
 def preload_cuda_dlls() -> None:
@@ -68,12 +135,15 @@ def _pretty(provider: str) -> str:
     return provider or "CPU"
 
 
-def _attempts() -> list[tuple[list, str]]:
+def _attempts(model: Path) -> list[tuple[list, str]]:
     if ort is None:
         return []
     available = set(ort.get_available_providers())
     plan: list[tuple[list, str]] = []
-    if "CUDAExecutionProvider" in available:
+    cuda_ok = "CUDAExecutionProvider" in available and probe_provider("CUDAExecutionProvider", model)
+    dml_ok = "DmlExecutionProvider" in available and probe_provider("DmlExecutionProvider", model)
+    ov_ok = "OpenVINOExecutionProvider" in available and probe_provider("OpenVINOExecutionProvider", model)
+    if cuda_ok:
         cuda = {
             "device_id": 0,
             "arena_extend_strategy": "kSameAsRequested",
@@ -82,9 +152,9 @@ def _attempts() -> list[tuple[list, str]]:
         }
         plan.append(([("CUDAExecutionProvider", cuda), "CPUExecutionProvider"], "CUDA"))
         plan.append((["CUDAExecutionProvider", "CPUExecutionProvider"], "CUDA"))
-    if "DmlExecutionProvider" in available:
+    if dml_ok:
         plan.append((["DmlExecutionProvider", "CPUExecutionProvider"], "DirectML"))
-    if "OpenVINOExecutionProvider" in available:
+    if ov_ok:
         plan.append(
             (
                 [("OpenVINOExecutionProvider", {"device_type": "GPU"}), "CPUExecutionProvider"],
@@ -99,13 +169,15 @@ def open_session(path: Path, threads: int = 2):
     """Return (session, provider label, note). Falls back until one session runs."""
     if ort is None:
         raise RuntimeError("onnxruntime is not installed")
-    preload_cuda_dlls()
     options = ort.SessionOptions()
     options.intra_op_num_threads = max(1, int(threads))
     options.inter_op_num_threads = 1
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     errors: list[str] = []
-    for providers, label in _attempts():
+    attempts = _attempts(Path(path))
+    if any(label == "CUDA" for _providers, label in attempts):
+        preload_cuda_dlls()
+    for providers, label in attempts:
         try:
             session = ort.InferenceSession(str(path), options, providers=providers)
             meta = session.get_inputs()[0]

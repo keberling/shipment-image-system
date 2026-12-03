@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import threading
 from collections import deque
@@ -326,6 +327,32 @@ def _list_probed(api: int, limit: int, active_index: int | None, active_ok: bool
     return found
 
 
+def _probe_webcam(index: int, timeout: float = 8.0) -> bool:
+    """Open DirectShow in a child process. A driver crash there does not kill the station."""
+    code = (
+        "import sys,cv2\n"
+        "index=int(sys.argv[1])\n"
+        "cap=cv2.VideoCapture(index, cv2.CAP_DSHOW)\n"
+        "ok=cap.isOpened()\n"
+        "got=False\n"
+        "if ok:\n"
+        "    got, frame=cap.read()\n"
+        "    got=bool(got) and frame is not None\n"
+        "cap.release()\n"
+        "sys.exit(0 if got else 1)\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", code, str(index)],
+            timeout=timeout,
+            capture_output=True,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
 def open_source(kind: str, path: str | None = None, index: int = 0, resolution: str = "auto") -> FrameSource:
     requested = kind
     if kind == "auto":
@@ -334,8 +361,18 @@ def open_source(kind: str, path: str | None = None, index: int = 0, resolution: 
         else:
             kind = "webcam"
     if kind == "webcam":
-        source = WebcamSource(index, resolution=resolution)
-        frame = source.read()
+        if sys.platform == "win32" and not _probe_webcam(index):
+            raise RuntimeError(
+                f"Camera {index} did not open through DirectShow. "
+                "The station is still running. Plug the webcam in and pick it under Cameras, or use the demo pictures."
+            )
+        try:
+            source = WebcamSource(index, resolution=resolution)
+            frame = source.read()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Camera {index} failed ({exc}). The station is still running. Use the demo pictures."
+            ) from exc
         if frame is None:
             source.close()
             if requested == "auto":

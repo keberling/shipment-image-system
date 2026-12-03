@@ -9,6 +9,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _install_port(default: int) -> int:
+    """install.conf is written by install.ps1. pythonw does not read that file itself."""
+    if os.environ.get("SIS_PORT"):
+        return _env_int("SIS_PORT", default)
+    conf = ROOT / "install.conf"
+    if conf.is_file():
+        for line in conf.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("PORT="):
+                raw = line.split("=", 1)[1].strip()
+                if raw.isdigit():
+                    return int(raw)
+    return default
+
+
 def _env_int(name: str, default: int) -> int:
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
@@ -68,7 +82,7 @@ class Settings:
             data_dir=data,
             model_path=model,
             host=os.environ.get("SIS_HOST", "127.0.0.1"),
-            port=_env_int("SIS_PORT", 8741),
+            port=_install_port(8741),
             camera=camera_env,
             camera_path=path or None,
             camera_index=_env_int("SIS_CAMERA_INDEX", 0),

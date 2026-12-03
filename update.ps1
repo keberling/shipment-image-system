@@ -42,24 +42,28 @@ function Stop-Station {
             try { Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue } catch { }
         }
     }
-    $venv = Join-Path $Root '.venv\Scripts\python.exe'
-    Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-        if ($_.CommandLine -and $_.CommandLine -like "*$venv*" -and $_.CommandLine -like '*-m sis*') {
-            try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+    foreach ($exeName in @('python.exe', 'pythonw.exe')) {
+        Get-CimInstance Win32_Process -Filter "Name = '$exeName'" -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.CommandLine -and $_.CommandLine -like "*$Root*" -and $_.CommandLine -like '*-m sis*') {
+                try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+            }
         }
     }
     Start-Sleep -Seconds 2
 }
 
 function Start-Station {
-    $task = Get-ScheduledTask -TaskName 'ShipmentImageSystem' -ErrorAction SilentlyContinue
-    if ($task) {
-        Start-ScheduledTask -TaskName 'ShipmentImageSystem'
-        return
+    . (Join-Path $Root 'scripts\StationLaunch.ps1')
+    $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    try { Register-StationTasks -Root $Root -Account $account } catch {
+        Write-Host "WARNING: Could not refresh the sign-in tasks. $($_.Exception.Message)"
     }
-    $python = Join-Path $Root '.venv\Scripts\python.exe'
-    if (-not (Test-Path $python)) { Fail "Python environment is missing at $python. Run install.ps1." }
-    Start-Process -FilePath $python -ArgumentList '-m','sis' -WorkingDirectory $Root -WindowStyle Hidden
+    $pythonw = Join-Path $Root '.venv\Scripts\pythonw.exe'
+    if (-not (Test-Path -LiteralPath $pythonw)) { Fail "pythonw.exe is missing at $pythonw. Run install.ps1. Training data was not deleted." }
+    $started = Start-DetachedProcess -FilePath $pythonw -Arguments '-m sis' -WorkingDirectory $Root
+    Write-Host "Started station process $started (not attached to this window)."
+    $kiosk = Start-DetachedProcess -FilePath $pythonw -Arguments '-m sis.kiosk' -WorkingDirectory $Root
+    Write-Host "Started kiosk process $kiosk."
 }
 
 function Test-Health {
