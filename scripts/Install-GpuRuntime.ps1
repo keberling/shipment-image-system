@@ -52,14 +52,30 @@ function Install-GpuRuntime {
     & $Python -m pip install "onnxruntime-gpu==1.22.0" "nvidia-cuda-runtime-cu12" "nvidia-cublas-cu12" "nvidia-cudnn-cu12" "nvidia-cuda-nvrtc-cu12" "nvidia-cufft-cu12" "nvidia-curand-cu12"
     if ($LASTEXITCODE -ne 0) {
         Write-Host "The GPU runtime did not install. Restoring the CPU runtime."
-        & $Python -m pip install "onnxruntime==1.22.0"
+        & $Python -m pip install --upgrade "onnxruntime==1.22.0"
+        if ($LASTEXITCODE -ne 0) {
+            $ErrorActionPreference = $previous
+            throw "pip could not install onnxruntime 1.22.0 after the GPU install failed."
+        }
     } else {
         Write-Host "CUDA runtime wheels are installed. A separate CUDA toolkit is not required."
     }
-    & $Python -c "import onnxruntime as ort; print(ort.__version__)" 2>&1 | Out-Null
+    & $Python -m sis.ortcheck
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "The GPU build does not import. Restoring onnxruntime 1.22.0."
-        & $Python -m pip install "onnxruntime==1.22.0"
+        Write-Host "The GPU build is not onnxruntime 1.22.0. Restoring the CPU pin."
+        & $Python -m pip install --upgrade "onnxruntime==1.22.0"
+        if ($LASTEXITCODE -ne 0) {
+            $ErrorActionPreference = $previous
+            throw "pip could not restore onnxruntime 1.22.0."
+        }
+        & $Python -m sis.ortcheck
+        if ($LASTEXITCODE -ne 0) {
+            $ErrorActionPreference = $previous
+            throw "onnxruntime is not 1.22.0. Recognition will not run on an older build."
+        }
+        Write-Host "CUDA provider was not usable. Recognition stays on CPU with onnxruntime 1.22.0."
+    } else {
+        Write-Host "onnxruntime 1.22.0 is installed. CUDA is used when the driver allows it, otherwise CPU."
     }
     $ErrorActionPreference = $previous
 }

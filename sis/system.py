@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from sis.procutil import CREATE_NEW_PROCESS_GROUP, no_window
+from sis.procutil import no_window, updater_console
 
 
 def launch_update(root: Path) -> str:
@@ -74,7 +74,11 @@ def _launch_windows(script: Path, log_path: Path) -> None:
     # stops pythonw; this PowerShell has its own process group, so it keeps going.
     system_root = os.environ.get("SystemRoot", r"C:\Windows")
     powershell = str(Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
-    log = open(log_path, "ab")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("ab") as handle:
+        handle.write(b"Starting the updater in its own window.\n")
+    # One visible updater window. stdout stays on that console so the operator
+    # can read it. The script also appends the same story to install.log.
     subprocess.Popen(
         [
             powershell,
@@ -85,9 +89,6 @@ def _launch_windows(script: Path, log_path: Path) -> None:
             str(script),
         ],
         cwd=str(script.parent),
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
         close_fds=False,
-        **no_window(CREATE_NEW_PROCESS_GROUP),
+        **updater_console(),
     )

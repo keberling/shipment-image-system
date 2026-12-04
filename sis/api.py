@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from sis import __version__
@@ -149,6 +149,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.pipeline.camera_resolution = str(resolution)
         return _call(lambda: {"kind": app.state.pipeline.set_camera(kind, path, index)})
 
+    @app.post("/api/preview")
+    async def preview_settings(request: Request) -> dict:
+        body = await request.json()
+        width = body.get("width")
+        quality = body.get("quality")
+        return _call(
+            lambda: app.state.pipeline.set_preview(
+                None if width is None else int(width),
+                None if quality is None else int(quality),
+            )
+        )
+
+    @app.get("/api/inspect")
+    def inspect() -> Response:
+        payload = _call(app.state.pipeline.inspect_jpeg)
+        return Response(content=payload, media_type="image/jpeg")
+
+    @app.post("/api/camera/controls")
+    async def camera_controls(request: Request) -> dict:
+        body = await request.json()
+        return _call(lambda: app.state.pipeline.set_camera_controls(body))
+
     @app.post("/api/camera/resolution")
     async def camera_resolution(request: Request) -> dict:
         body = await request.json()
@@ -170,6 +192,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         body = await request.json()
         choice = _call(lambda: app.state.pipeline.set_embed_profile(str(body.get("profile", "auto"))))
         return {"profile": choice}
+
+    @app.get("/api/models")
+    def models() -> dict:
+        return _call(app.state.pipeline.model_catalog)
+
+    @app.post("/api/models/select")
+    async def select_model(request: Request) -> dict:
+        body = await request.json()
+        return _call(lambda: app.state.pipeline.select_model(str(body.get("id", ""))))
+
+    @app.post("/api/models/probe")
+    def probe_model() -> dict:
+        return _call(app.state.pipeline.probe_model)
+
+    @app.post("/api/products/label")
+    async def teach_label(request: Request) -> dict:
+        body = await request.json()
+        result = _call(
+            lambda: app.state.pipeline.teach_label(str(body.get("name", "")), str(body.get("description", "")))
+        )
+        return {"product": _product(result["product"]), "text_prior": result["text_prior"]}
 
     @app.get("/api/diagnostics")
     def diagnostics() -> dict:
@@ -378,16 +421,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def _mjpeg(pipe: Pipeline):
+    last = -1
     while True:
-        payload = pipe.preview_jpeg
-        if payload:
+        payload, seq = pipe.preview_packet()
+        if payload and seq != last:
             header = (
                 b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                 + str(len(payload)).encode()
                 + b"\r\n\r\n"
             )
             yield header + payload + b"\r\n"
-        time.sleep(0.05)
+            last = seq
+            pipe.note_preview_served()
+        else:
+            time.sleep(0.02)
 
 
 def _call(fn):

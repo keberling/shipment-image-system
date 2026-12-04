@@ -12,6 +12,7 @@ import sys
 
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NEW_CONSOLE = 0x00000010
 SW_HIDE = 0
 STARTF_USESHOWWINDOW = 0x00000001
 
@@ -27,3 +28,13 @@ def no_window(extra_flags: int = 0) -> dict:
         "creationflags": CREATE_NO_WINDOW | extra_flags,
         "startupinfo": info,
     }
+
+
+def updater_console() -> dict:
+    """The updater is the one window that should be visible.
+
+    Pip and Python stay inside that window. They do not get a console of their own.
+    """
+    if sys.platform != "win32":
+        return {}
+    return {"creationflags": CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP}

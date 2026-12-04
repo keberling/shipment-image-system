@@ -112,7 +112,11 @@ class Embedder:
         self.accurate_note = ""
         self.profile = "auto"
         self.engine = "fast"
+        self.backend_id = "mobilenet"
         self.note = ""
+        self.text_session = None
+        self.text_input = ""
+        self._vocab: list[str] | None = None
         if model_path and Path(model_path).is_file() and ort is not None and self.classic_weight < 0.999:
             try:
                 session, provider, note = open_session(Path(model_path), self.threads)
@@ -151,25 +155,28 @@ class Embedder:
         use_dino = self.accurate_session is not None and choice in ("auto", "accurate")
         if use_dino:
             self.engine = "accurate"
+            self.backend_id = "dinov2-small"
             self.model_name = "DINOv2-small"
             self.backend = self.accurate_provider
             self.note = self.accurate_note
             self.neural_ready = True
         elif self.fast_session is not None and choice != "accurate":
             self.engine = "fast"
+            self.backend_id = "mobilenet"
             self.model_name = "MobileNetV3-Small + color"
             self.backend = self.fast_provider
             self.note = self.fast_note or "DINOv2 is not loaded. Using the smaller network, and only accepting a name when the photo lines up."
             self.neural_ready = True
         else:
             self.engine = "fast"
+            self.backend_id = "classic"
             self.model_name = "color + HOG"
             self.backend = "CPU"
             self.note = self.accurate_note or self.fast_note or "Recognition model not loaded"
             self.neural_ready = False
         probe = self.embed(np.full((64, 64, 3), 120, np.uint8))
         self.dim = int(probe.shape[0])
-        self.signature = f"{self.engine}:{self.model_name}:open4"
+        self.signature = f"{self.backend_id}:{self.model_name}:open5"
 
     @property
     def provider(self) -> str:
@@ -195,8 +202,10 @@ class Embedder:
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         rgb = (rgb - IMAGENET_MEAN) / IMAGENET_STD
         tensor = np.transpose(rgb, (2, 0, 1))[None].astype(np.float32)
-        hidden = self.accurate_session.run(None, {self.accurate_input: tensor})[0]
-        return l2(hidden[0, 0])
+        hidden = np.asarray(self.accurate_session.run(None, {self.accurate_input: tensor})[0])
+        if hidden.ndim >= 3:
+            return l2(hidden[0, 0])
+        return l2(hidden)
 
     def embed(self, bgr: np.ndarray) -> np.ndarray:
         if self.engine == "accurate" and self.accurate_session is not None:
@@ -208,7 +217,82 @@ class Embedder:
         neural = self._cnn(bgr)
         return l2(np.concatenate([classic * np.sqrt(weight), neural * np.sqrt(1.0 - weight)]))
 
+    @property
+    def text_ready(self) -> bool:
+        return self.text_session is not None and bool(self._vocab)
+
+    def activate(self, spec, path: Path) -> None:
+        """Load a drop-in ONNX file. The caller has already checked it exists."""
+        if ort is None:
+            raise ValueError("onnxruntime is not installed.")
+        session, provider, note = open_session(Path(path), self.threads)
+        if session is None:
+            raise ValueError(note or f"{spec.title} did not load.")
+        self.accurate_session = session
+        self.accurate_input = session.get_inputs()[0].name
+        self.accurate_provider = provider
+        self.accurate_note = note
+        self.engine = "accurate"
+        self.backend_id = spec.id
+        self.model_name = spec.title
+        self.backend = provider
+        self.note = note or spec.summary
+        self.neural_ready = True
+        self.profile = "accurate"
+        self._load_text_tower(Path(path).parent, spec.id)
+        probe = self.embed(np.full((64, 64, 3), 120, np.uint8))
+        self.dim = int(probe.shape[0])
+        self.signature = f"{self.backend_id}:{self.model_name}:open5"
+
+    def _load_text_tower(self, folder: Path, backend_id: str) -> None:
+        self.text_session = None
+        self._vocab = None
+        weights = folder / f"{backend_id}-text.onnx"
+        vocab_path = folder / f"{backend_id}-vocab.json"
+        if not weights.is_file() or not vocab_path.is_file() or ort is None:
+            return
+        try:
+            import json
+
+            vocab = json.loads(vocab_path.read_text(encoding="utf-8"))
+            if not isinstance(vocab, list) or not vocab:
+                return
+            session, _provider, _note = open_session(weights, self.threads)
+        except Exception:
+            return
+        if session is None:
+            return
+        self.text_session = session
+        self.text_input = session.get_inputs()[0].name
+        self._vocab = [str(token) for token in vocab]
+
+    def embed_text(self, text: str) -> np.ndarray | None:
+        """CLIP/SigLIP-style prior. None when that tower is not installed."""
+        if not self.text_ready or self._vocab is None or self.text_session is None:
+            return None
+        ids = _token_ids(text, self._vocab)
+        tensor = np.asarray([ids], dtype=np.int64)
+        output = self.text_session.run(None, {self.text_input: tensor})[0]
+        vector = np.asarray(output, dtype=np.float32).reshape(-1)
+        if vector.shape[0] != self.dim:
+            return None
+        return l2(vector)
+
     def embed_timed(self, bgr: np.ndarray) -> tuple[np.ndarray, float]:
         started = time.perf_counter()
         vector = self.embed(bgr)
         return vector, (time.perf_counter() - started) * 1000.0
+
+
+def _token_ids(text: str, vocab: list[str], length: int = 77) -> list[int]:
+    """Exact token lookup. Padding is index 0. Unknown words stay 0.
+
+    This matches a text tower that was exported for this vocab. It is not a
+    silent substitute for a tokenizer the file did not ship.
+    """
+    index = {token: pos for pos, token in enumerate(vocab)}
+    ids = [index.get(piece, 0) for piece in text.lower().split()]
+    ids = ids[:length]
+    if len(ids) < length:
+        ids.extend([0] * (length - len(ids)))
+    return ids

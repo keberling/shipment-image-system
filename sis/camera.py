@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import threading
@@ -29,6 +30,16 @@ class FrameSource:
 
     def close(self) -> None:
         return None
+
+    def capture_info(self) -> dict:
+        return {
+            "width": 0,
+            "height": 0,
+            "fps": None,
+            "pixel_format": "",
+            "backend": getattr(self, "backend", ""),
+            "controls": None,
+        }
 
 
 class SyntheticSource(FrameSource):
@@ -66,6 +77,18 @@ class SyntheticSource(FrameSource):
         with self._lock:
             return len(self._queue)
 
+    def capture_info(self) -> dict:
+        frame = self._hold
+        height, width = frame.shape[:2]
+        return {
+            "width": int(width),
+            "height": int(height),
+            "fps": None,
+            "pixel_format": "demo",
+            "backend": "demo",
+            "controls": None,
+        }
+
 
 RES_ORDER = {
     "auto": [(3840, 2160), (2560, 1440), (1920, 1080), (1280, 720)],
@@ -76,14 +99,58 @@ RES_ORDER = {
 }
 
 
-def apply_capture_format(cap: cv2.VideoCapture, preference: str) -> tuple[int, int, str]:
-    """Ask for MJPG at 4K, then step down. Preview is downscaled later.
+def fourcc_text(value: float | int) -> str:
+    raw = int(value or 0)
+    chars = []
+    for shift in range(4):
+        code = (raw >> (8 * shift)) & 0xFF
+        if 32 <= code < 127:
+            chars.append(chr(code))
+    text = "".join(chars).strip()
+    return text or "unknown"
+
+
+def exposure_auto_value(on: bool, platform: str | None = None) -> float:
+    """DirectShow uses 0.75/0.25. V4L2 uses 3 (auto) and 1 (manual)."""
+    which = platform if platform is not None else sys.platform
+    if which == "win32":
+        return 0.75 if on else 0.25
+    return 3.0 if on else 1.0
+
+
+def preview_target_width(source_width: int, client_width: int | None, default: int = 1920) -> int:
+    """1920 unless the screen is wider. Never upscale, never above 3840."""
+    if source_width <= 0:
+        return 0
+    asked = default if not client_width else max(default, int(client_width))
+    return max(1, min(asked, int(source_width), 3840))
+
+
+def encode_preview(frame: np.ndarray, width: int, quality: int) -> tuple[bytes, int]:
+    quality = max(70, min(95, int(quality)))
+    source_width = int(frame.shape[1])
+    target = preview_target_width(source_width, width if width else None)
+    view = frame
+    if target and source_width > target:
+        scale = target / float(source_width)
+        view = cv2.resize(
+            frame,
+            (target, max(1, int(round(frame.shape[0] * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    ok, encoded = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        return b"", int(view.shape[1])
+    return encoded.tobytes(), int(view.shape[1])
+
+
+def apply_capture_format(cap: cv2.VideoCapture, preference: str) -> tuple[int, int, str, float]:
+    """Ask for MJPG at 4K, then step down. The preview is a separate JPEG.
 
     DirectShow often ignores a size the camera does not offer. The returned
-    pair is what the driver actually selected. Embeddings use a crop of this
-    frame, not the 160x120 motion image, so a 4K frame does not make matching
-    slower by itself. Decoding 4K MJPG is the cost; pick 1440 or 1080 if the
-    preview stutters.
+    size, fourcc, and fps are what the driver actually selected. Embeddings
+    use a crop of this frame. Decoding 4K MJPG is the cost; pick 1440 or
+    1080 if the picture stutters.
     """
     fourcc = cv2.VideoWriter_fourcc(*"MJPG")
     cap.set(cv2.CAP_PROP_FOURCC, fourcc)
@@ -99,7 +166,19 @@ def apply_capture_format(cap: cv2.VideoCapture, preference: str) -> tuple[int, i
         if actual_w >= int(width * 0.9) and actual_h >= int(height * 0.9):
             break
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    return chosen[0], chosen[1], "MJPG"
+    pixel_format = fourcc_text(cap.get(cv2.CAP_PROP_FOURCC))
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    return chosen[0], chosen[1], pixel_format, fps
+
+
+def _prop(cap, prop: int) -> float | None:
+    try:
+        value = float(cap.get(prop))
+    except Exception:
+        return None
+    if value < 0:
+        return None
+    return value
 
 
 class WebcamSource(FrameSource):
@@ -123,9 +202,122 @@ class WebcamSource(FrameSource):
             self.cap.release()
             self.cap = cv2.VideoCapture(index)
             self.backend = "default"
-        self.width, self.height, self.pixel_format = apply_capture_format(self.cap, self.resolution)
+        self.width, self.height, self.pixel_format, self.capture_fps = apply_capture_format(
+            self.cap, self.resolution
+        )
         # Autofocus hunting looks like motion and delays every placement.
+        self.autofocus = False
+        self.focus = None
+        self.auto_exposure = True
+        self.exposure = None
+        self.auto_wb = True
+        self.white_balance = None
+        self.locked = False
         self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+        self.focus = _prop(self.cap, cv2.CAP_PROP_FOCUS)
+        self.exposure = _prop(self.cap, cv2.CAP_PROP_EXPOSURE)
+        self.white_balance = _prop(self.cap, cv2.CAP_PROP_WB_TEMPERATURE)
+        logging.getLogger("sis.camera").info(
+            "camera open index=%s backend=%s %sx%s %s %.2f fps",
+            index,
+            self.backend,
+            self.width,
+            self.height,
+            self.pixel_format,
+            self.capture_fps,
+        )
+
+    def capture_info(self) -> dict:
+        return {
+            "width": int(self.width),
+            "height": int(self.height),
+            "fps": None if not self.capture_fps else round(float(self.capture_fps), 2),
+            "pixel_format": self.pixel_format,
+            "backend": self.backend,
+            "controls": self.control_state(),
+        }
+
+    def control_state(self) -> dict:
+        return {
+            "autofocus": bool(self.autofocus),
+            "focus": self.focus,
+            "auto_exposure": bool(self.auto_exposure),
+            "exposure": self.exposure,
+            "auto_white_balance": bool(self.auto_wb),
+            "white_balance": self.white_balance,
+            "locked": bool(self.locked),
+        }
+
+    def set_autofocus(self, on: bool) -> None:
+        self.autofocus = bool(on)
+        self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1 if on else 0)
+        if not on and self.focus is not None:
+            self.cap.set(cv2.CAP_PROP_FOCUS, float(self.focus))
+
+    def set_focus(self, value: float) -> None:
+        self.focus = float(value)
+        self.autofocus = False
+        self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+        self.cap.set(cv2.CAP_PROP_FOCUS, float(value))
+
+    def set_auto_exposure(self, on: bool) -> None:
+        self.auto_exposure = bool(on)
+        self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, exposure_auto_value(on))
+        if not on and self.exposure is not None:
+            self.cap.set(cv2.CAP_PROP_EXPOSURE, float(self.exposure))
+
+    def set_exposure(self, value: float) -> None:
+        self.exposure = float(value)
+        self.auto_exposure = False
+        self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, exposure_auto_value(False))
+        self.cap.set(cv2.CAP_PROP_EXPOSURE, float(value))
+
+    def set_auto_wb(self, on: bool) -> None:
+        self.auto_wb = bool(on)
+        self.cap.set(cv2.CAP_PROP_AUTO_WB, 1 if on else 0)
+        if not on and self.white_balance is not None:
+            self.cap.set(cv2.CAP_PROP_WB_TEMPERATURE, float(self.white_balance))
+
+    def set_white_balance(self, value: float) -> None:
+        self.white_balance = float(value)
+        self.auto_wb = False
+        self.cap.set(cv2.CAP_PROP_AUTO_WB, 0)
+        self.cap.set(cv2.CAP_PROP_WB_TEMPERATURE, float(value))
+
+    def lock_settings(self, locked: bool) -> None:
+        """Freeze focus, exposure, and white balance so bench lights do not hunt."""
+        self.locked = bool(locked)
+        if not locked:
+            self.set_autofocus(True)
+            self.set_auto_exposure(True)
+            self.set_auto_wb(True)
+            return
+        if self.focus is None:
+            self.focus = _prop(self.cap, cv2.CAP_PROP_FOCUS)
+        if self.exposure is None:
+            self.exposure = _prop(self.cap, cv2.CAP_PROP_EXPOSURE)
+        if self.white_balance is None:
+            self.white_balance = _prop(self.cap, cv2.CAP_PROP_WB_TEMPERATURE)
+        self.set_autofocus(False)
+        self.set_auto_exposure(False)
+        self.set_auto_wb(False)
+
+    def apply_saved(self, saved: dict) -> None:
+        if saved.get("focus") is not None:
+            self.focus = float(saved["focus"])
+        if saved.get("exposure") is not None:
+            self.exposure = float(saved["exposure"])
+        if saved.get("white_balance") is not None:
+            self.white_balance = float(saved["white_balance"])
+        if saved.get("locked"):
+            self.lock_settings(True)
+            return
+        if "autofocus" in saved:
+            self.set_autofocus(bool(saved["autofocus"]))
+        if "auto_exposure" in saved:
+            self.set_auto_exposure(bool(saved["auto_exposure"]))
+        if "auto_white_balance" in saved:
+            self.set_auto_wb(bool(saved["auto_white_balance"]))
 
     def read(self) -> np.ndarray | None:
         if not self.cap.isOpened():

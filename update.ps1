@@ -13,9 +13,19 @@ $ErrorActionPreference = 'Stop'
 
 $script:backupReady = $false
 $script:rolledBack = $false
+$script:runtimeTouched = $false
+$script:failReason = ""
+function Write-InstallLog([string]$Message) {
+    $dir = Join-Path $Root 'data\logs'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    Add-Content -Path (Join-Path $dir 'install.log') -Value ($stamp + ' ' + $Message) -Encoding ASCII
+}
 function Fail([string]$Message) {
+    $script:failReason = $Message
     Write-Host ""
     Write-Host "ERROR: $Message" -ForegroundColor Red
+    Write-InstallLog ("ERROR: " + $Message)
     if ($script:backupReady -and -not $script:rolledBack) {
         Restore-Previous
     }
@@ -124,17 +134,29 @@ function Restore-Previous {
     $liveData = Join-Path $Root 'data'
     if (Test-Path $liveData) { Remove-Item $liveData -Recurse -Force }
     Copy-Item (Join-Path $backup 'data') $liveData -Recurse -Force
-    if ($depsChanged) {
-        Write-Host "Reinstalling the previous Python packages."
+    if ($depsChanged -or $script:runtimeTouched) {
+        Write-Host "Reinstalling the previous Python packages, including onnxruntime."
         $py = Join-Path $Root '.venv\Scripts\python.exe'
         & $py -m pip install -r (Join-Path $backup 'requirements.txt')
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "ERROR: Could not reinstall the previous Python packages. Do not delete $backup"
+            $msg = "Could not reinstall the previous Python packages. Do not delete $backup"
+            Write-Host "ERROR: $msg"
+            Write-InstallLog ("ERROR: " + $msg)
         }
     }
+    $pythonw = Join-Path $Root '.venv\Scripts\pythonw.exe'
+    if (Test-Path -LiteralPath $pythonw) {
+        Start-Process -FilePath $pythonw -ArgumentList '-m','sis' -WorkingDirectory $Root -WindowStyle Hidden
+        Write-Host "Previous version is starting. No extra console window."
+    } else {
+        Write-Host "Start it again from the Shipment Image System desktop shortcut."
+    }
+    $reason = $script:failReason
+    if (-not $reason) { $reason = "The new version did not stay up." }
+    Write-InstallLog ("Rolled back to version $old. $reason Previous version was started.")
     Write-Host "Rolled back to version $old."
     Write-Host "Training data and settings were restored from $backup"
-    Write-Host "Start it again from the Shipment Image System desktop shortcut."
+    Write-Host $reason
     exit 1
 }
 
@@ -206,11 +228,19 @@ try {
         & $py -m pip install -r (Join-Path $Root 'requirements.txt')
         if ($LASTEXITCODE -ne 0) { Fail "The new Python packages did not install." }
     } else {
-        Write-Host "Python packages are unchanged. Skipping install."
+        Write-Host "requirements.txt is unchanged. Still checking that onnxruntime is 1.22.0."
     }
+    . (Join-Path $Root 'scripts\Assert-OnnxRuntime.ps1')
+    $script:runtimeTouched = $true
+    try { Assert-OnnxRuntime -Python $py -Repair } catch { Fail $_.Exception.Message }
 
     . (Join-Path $Root 'scripts\Install-GpuRuntime.ps1')
-    Install-GpuRuntime -Python $py
+    try { Install-GpuRuntime -Python $py } catch {
+        Fail ("The GPU wheel failed and the CPU build of onnxruntime 1.22.0 could not be restored. " + $_.Exception.Message)
+    }
+    try { Assert-OnnxRuntime -Python $py } catch {
+        Fail ("onnxruntime is not 1.22.0 after the GPU step. " + $_.Exception.Message)
+    }
     Write-Host "Checking recognition files (unchanged checksums are not downloaded)."
     & $py (Join-Path $Root 'scripts\fetch_model.py') --ensure
     if ($LASTEXITCODE -ne 0) { Fail "A required recognition file failed its checksum and could not be downloaded." }

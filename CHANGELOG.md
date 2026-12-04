@@ -1,0 +1,27 @@
+# Changelog
+
+## 0.5.0
+
+- The installer and updater now refuse to finish unless onnxruntime is exactly 1.22.0. An unchanged requirements file no longer skips that check, which is how 1.18.1 could stay installed.
+- CUDA 12 is still selected only when the driver is 527.41 or newer. If the GPU wheel does not install or does not import, the CPU pin is restored and the failure is shown.
+- Each frame reports stage times: hands, scene, segment, embed, match, verify, and the whole loop.
+- Inventory updates from the camera and from the screen share one lock.
+- Model lab lists DINOv2 small/base, CLIP, SigLIP, MobileNet, U2-Netp, FastSAM, and MobileSAM. A file that is not in `models/` is not loaded. Choosing one does not change packing until it loads.
+- A text description is stored as a prior only when that model's text tower and vocab are present. Otherwise the product still needs a photo, and an unseen item stays unrecognized.
+- Confirming an unsure line adds that crop to the product gallery.
+- The bench page is a dark, full-screen layout with a live view, inventory, timeline, session stats, a training ring, health chips, and a command palette.
+- The live view is a 1920px JPEG at quality 88 (wider when the screen is), encoded off the camera loop and skipped when the browser is still on the previous frame. Tap the picture for a full-resolution still.
+- System health shows the capture size, pixel format, and negotiated fps. Those are also written to the log when the camera opens.
+- Webcam controls: autofocus, manual focus, exposure, white balance, and Lock settings. DirectShow/V4L2 only; a driver that ignores a control leaves the previous value.
+
+## 0.4.3
+
+- The state poll no longer starts nvidia-smi. Windows subprocesses are hidden.
+
+## 0.4.2
+
+- Live box inventory: add, remove, put back, move, and cover. Packing CSV.
+
+## 0.4.1
+
+- Desktop launch instead of a sign-in task. Python bitness check no longer breaks the updater.

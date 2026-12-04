@@ -8,16 +8,18 @@ the same embedder and matcher.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from collections import deque
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from sis.camera import FrameSource, SyntheticSource, open_source
+from sis.camera import FrameSource, SyntheticSource, WebcamSource, encode_preview, open_source
 from sis import __version__
 from sis.config import Settings
 from sis.db import Database
@@ -70,6 +72,17 @@ class Pipeline:
         except Exception as exc:
             self.embedder.use_profile("fast")
             boot_note = boot_note or ("Recognition profile did not load (" + str(exc) + ").")
+        saved_backend = self.db.get_setting("embed_backend")
+        if isinstance(saved_backend, str) and saved_backend not in ("", "dinov2-small", "mobilenet", "classic", "auto"):
+            try:
+                from sis.backends import get_spec
+
+                spec = get_spec(saved_backend)
+                weight = settings.root / "models" / spec.filename
+                if spec.kind == "embed" and weight.is_file():
+                    self.embedder.activate(spec, weight)
+            except Exception as exc:
+                boot_note = boot_note or ("The selected model did not load (" + str(exc) + ").")
         if boot_note:
             self.embedder.note = boot_note
         try:
@@ -92,11 +105,36 @@ class Pipeline:
         self.scene = StableScene(self.detect_cfg)
         self.inventory = Inventory()
         self._inventory_box: int | None = None
+        self._inventory_lock = threading.RLock()
         self.watcher = SettleWatcher(self.detect_cfg)
 
         self._vision_lock = threading.Lock()
         self._embed_lock = threading.Lock()
         self._match_lock = threading.Lock()
+        self.stages = {
+            "hands_ms": 0.0,
+            "scene_ms": 0.0,
+            "segment_ms": 0.0,
+            "embed_ms": 0.0,
+            "match_ms": 0.0,
+            "verify_ms": 0.0,
+            "frame_ms": 0.0,
+            "loop_ms": 0.0,
+        }
+        self.last_score: float | None = None
+        saved_quality = self.db.get_setting("preview_quality")
+        self.preview_quality = 88
+        if isinstance(saved_quality, (int, float)):
+            self.preview_quality = max(70, min(95, int(saved_quality)))
+        self.preview_client_width: int | None = None
+        self.preview_encoded_width = 0
+        self._preview_lock = threading.Lock()
+        self._preview_pending: np.ndarray | None = None
+        self._preview_seq = 0
+        self._encoded_seq = 0
+        self._preview_inflight = False
+        self._preview_running = False
+        self._preview_thread: threading.Thread | None = None
         self._running = False
         self._thread: threading.Thread | None = None
 
@@ -174,6 +212,7 @@ class Pipeline:
             )
         # Read once at startup. public_state only returns this dict.
         self.gpu = gpu_status()
+        self._apply_saved_controls()
 
     # ----- lifecycle -------------------------------------------------------
 
@@ -181,11 +220,19 @@ class Pipeline:
         if self._running:
             return
         self._running = True
+        self._preview_running = True
+        self._preview_thread = threading.Thread(target=self._preview_loop, name="sis-preview", daemon=True)
+        self._preview_thread.start()
         self._thread = threading.Thread(target=self._loop, name="sis-vision", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._running = False
+        self._preview_running = False
+        preview = self._preview_thread
+        if preview is not None and preview is not threading.current_thread():
+            preview.join(timeout=1)
+        self._preview_thread = None
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2)
@@ -216,6 +263,7 @@ class Pipeline:
                 time.sleep(remaining)
 
     def process_frame(self, frame: np.ndarray) -> None:
+        started = time.perf_counter()
         frame = as_bgr(frame)
         with self._vision_lock:
             self.latest_frame = frame
@@ -227,6 +275,10 @@ class Pipeline:
             self._pack(frame, box_id)
         elif mode == "training" and self.training and self.training.get("auto"):
             self._train_auto(frame)
+        elapsed = (time.perf_counter() - started) * 1000.0
+        current = dict(self.stages)
+        current["loop_ms"] = round(elapsed, 2)
+        self.stages = current
 
     # ----- packing ---------------------------------------------------------
 
@@ -283,8 +335,13 @@ class Pipeline:
             folder.mkdir(parents=True, exist_ok=True)
             snapshot = str(folder / f"{box['id']}.jpg")
             cv2.imwrite(snapshot, self._annotate(frame), [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-        self._sync_inventory(int(box["id"]))
-        for track in self.inventory.present():
+        self._inventory_lock.acquire()
+        try:
+            self._sync_inventory(int(box["id"]))
+            present = list(self.inventory.present())
+        finally:
+            self._inventory_lock.release()
+        for track in present:
             self.db.add_event(
                 int(box["id"]),
                 track.id,
@@ -353,8 +410,26 @@ class Pipeline:
             events = self.scene.update(crop, hand)
             self.phase = "hand" if hand else self.scene.phase
         detect_ms = (time.perf_counter() - started) * 1000.0
-        self.last_latency["detect_ms"] = round(detect_ms, 3)
-        self.last_latency["hands_ms"] = round(hands_ms, 3)
+        self.stages = {
+            "hands_ms": round(hands_ms, 2),
+            "scene_ms": round(max(0.0, detect_ms - hands_ms), 2),
+            "segment_ms": 0.0,
+            "embed_ms": 0.0,
+            "match_ms": 0.0,
+            "verify_ms": 0.0,
+            "frame_ms": round(detect_ms, 2),
+            "loop_ms": round(detect_ms, 2),
+        }
+        self.last_latency = {
+            "detect_ms": round(detect_ms, 2),
+            "hands_ms": round(hands_ms, 2),
+            "segment_ms": 0.0,
+            "embed_ms": 0.0,
+            "match_ms": 0.0,
+            "verify_ms": 0.0,
+            "total_ms": round(detect_ms, 2),
+            "provider": self.embedder.provider,
+        }
         self.hands_in_frame = hand
         if hand:
             if not str(self.message).startswith("Hand"):
@@ -363,7 +438,6 @@ class Pipeline:
         if not events:
             return
         self.phase = "analyzing"
-        self._sync_inventory(box_id)
         sights: list[Sighting] = []
         for comp in self.scene.foreground(crop):
             mapped = self.map_crop(frame, comp.bbox)
@@ -387,12 +461,12 @@ class Pipeline:
                     crop_path=judged["crop_path"],
                 )
             )
-        changes = self.inventory.reconcile(sights)
-        self._persist_inventory(box_id, changes)
+        with self._inventory_lock:
+            self._sync_inventory(box_id)
+            changes = self.inventory.reconcile(sights)
+            self._persist_inventory(box_id, changes)
 
     def _sync_inventory(self, box_id: int) -> None:
-        if self._inventory_box == box_id and self.inventory.tracks:
-            return
         if self._inventory_box == box_id:
             return
         self.inventory = Inventory()
@@ -477,21 +551,23 @@ class Pipeline:
         box = self.db.get_open_box()
         if box is None:
             raise ValueError("No box is open.")
-        self._sync_inventory(int(box["id"]))
-        change = self.inventory.mark_removed(instance_id)
-        if change is None:
-            raise ValueError("That item is not in the box.")
-        self._persist_inventory(int(box["id"]), [change])
+        with self._inventory_lock:
+            self._sync_inventory(int(box["id"]))
+            change = self.inventory.mark_removed(instance_id)
+            if change is None:
+                raise ValueError("That item is not in the box.")
+            self._persist_inventory(int(box["id"]), [change])
 
     def inventory_delete(self, instance_id: int) -> None:
         box = self.db.get_open_box()
         if box is None:
             raise ValueError("No box is open.")
-        self._sync_inventory(int(box["id"]))
-        if not self.inventory.delete(instance_id):
-            raise ValueError("That item is not in the list.")
-        self.db.delete_instance(instance_id)
-        self.db.add_event(int(box["id"]), instance_id, "deleted", None, "Deleted", None, None, False, None)
+        with self._inventory_lock:
+            self._sync_inventory(int(box["id"]))
+            if not self.inventory.delete(instance_id):
+                raise ValueError("That item is not in the list.")
+            self.db.delete_instance(instance_id)
+            self.db.add_event(int(box["id"]), instance_id, "deleted", None, "Deleted", None, None, False, None)
 
     def inventory_reassign(self, instance_id: int, product_id: int) -> None:
         box = self.db.get_open_box()
@@ -500,30 +576,23 @@ class Pipeline:
         product = self.db.get_product(product_id)
         if product is None:
             raise ValueError("Unknown product.")
-        self._sync_inventory(int(box["id"]))
-        change = self.inventory.reassign(instance_id, product_id, product["name"])
-        if change is None:
-            raise ValueError("That item is not in the list.")
-        self._persist_inventory(int(box["id"]), [change])
+        with self._inventory_lock:
+            self._sync_inventory(int(box["id"]))
+            change = self.inventory.reassign(instance_id, product_id, product["name"])
+            if change is None:
+                raise ValueError("That item is not in the list.")
+            self._persist_inventory(int(box["id"]), [change])
 
     def _recognize(self, box_id: int, image: np.ndarray, bbox: dict, detect_ms: float) -> dict:
         prepared, segment_ms = self._clean_product(image)
         result, vector, embed_ms, match_ms = self._match_views(prepared)
-        total = detect_ms + embed_ms + match_ms + segment_ms + float(self.last_latency.get("hands_ms") or 0.0)
-        self.last_latency = {
-            "detect_ms": round(detect_ms, 3),
-            "hands_ms": self.last_latency.get("hands_ms", 0.0),
-            "segment_ms": round(segment_ms, 3),
-            "embed_ms": round(embed_ms, 3),
-            "match_ms": round(match_ms, 3),
-            "total_ms": round(total, 3),
-            "provider": self.embedder.provider,
-        }
+        total = detect_ms + embed_ms + match_ms + segment_ms + float(self.stages.get("hands_ms") or 0.0)
         self._recog_ms.append(total)
 
         alt = result.alternatives[1] if len(result.alternatives) > 1 else None
         verified = False
         inliers = 0
+        verify_ms = 0.0
         if not self.embedder.neural_ready:
             display = "Recognition model not loaded"
             status = "unknown"
@@ -533,7 +602,10 @@ class Pipeline:
             status = "unknown"
             product_id = None
         else:
+            verify_started = time.perf_counter()
             verified, inliers = verify_gallery(prepared, self.shot_files(int(result.product_id)))
+            verify_ms = (time.perf_counter() - verify_started) * 1000.0
+            total += verify_ms
             cutoff = 0.35
             report = self.matcher.report or {}
             if report.get("cutoff") is not None:
@@ -548,7 +620,26 @@ class Pipeline:
                 display = "Unrecognized item"
                 status = "unknown"
                 product_id = None
-        self.last_latency["verify_inliers"] = inliers
+        self.last_score = None if result.score is None else round(float(result.score), 3)
+        self.last_latency = {
+            "detect_ms": round(detect_ms, 2),
+            "hands_ms": round(float(self.stages.get("hands_ms") or 0.0), 2),
+            "segment_ms": round(segment_ms, 2),
+            "embed_ms": round(embed_ms, 2),
+            "match_ms": round(match_ms, 2),
+            "verify_ms": round(verify_ms, 2),
+            "total_ms": round(total, 2),
+            "provider": self.embedder.provider,
+            "verify_inliers": inliers,
+        }
+        self.stages = {
+            **self.stages,
+            "segment_ms": round(segment_ms, 2),
+            "embed_ms": round(embed_ms, 2),
+            "match_ms": round(match_ms, 2),
+            "verify_ms": self.last_latency["verify_ms"],
+            "frame_ms": round(total, 2),
+        }
 
         candidates = [
             {"product_id": alt.product_id, "name": alt.name, "score": round(float(alt.score), 3)}
@@ -753,6 +844,13 @@ class Pipeline:
         item = self._require_item(item_id)
         updated = self.db.update_item(item_id, status="confirmed")
         assert updated is not None
+        vector = self._vector_for_item(item)
+        product_id = item.get("product_id")
+        if vector is not None and product_id is not None:
+            self.db.add_embedding(int(product_id), vector, "confirm")
+            with self._match_lock:
+                self.matcher.add(int(product_id), item["display_name"], vector)
+            self._last_vector[int(product_id)] = vector
         self._note(f"Confirmed {item['display_name']}.", "good")
         return updated
 
@@ -969,8 +1067,22 @@ class Pipeline:
             self.latest_frame = frame
             self._last_scene = frame.copy()
             self._publish_preview(frame)
+        self._apply_saved_controls()
         if source.kind == "webcam":
-            self._note(f"Camera {index} is on ({getattr(source, 'backend', 'webcam')}).", "good")
+            info = source.capture_info()
+            logging.getLogger("sis.camera").info(
+                "camera selected %sx%s %s %s fps backend %s",
+                info.get("width"),
+                info.get("height"),
+                info.get("pixel_format"),
+                info.get("fps"),
+                info.get("backend"),
+            )
+            self._note(
+                f"Camera {index}: {info.get('width')}x{info.get('height')} {info.get('pixel_format')} "
+                f"at {info.get('fps') or '—'} fps ({info.get('backend')}).",
+                "good",
+            )
         else:
             self._note("Using the demo pictures.", "info")
         return source.kind
@@ -1111,17 +1223,109 @@ class Pipeline:
     # ----- presentation ----------------------------------------------------
 
     def _publish_preview(self, frame: np.ndarray) -> None:
-        view = frame
-        if frame.shape[1] > 960:
-            scale = 960.0 / frame.shape[1]
-            view = cv2.resize(
-                frame,
-                (960, max(1, int(round(frame.shape[0] * scale)))),
-                interpolation=cv2.INTER_AREA,
-            )
-        ok, encoded = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
-        if ok:
-            self.preview_jpeg = encoded.tobytes()
+        """Queue a frame. Encoding happens off the camera loop once it is running."""
+        with self._preview_lock:
+            self._preview_pending = frame
+            self._preview_seq += 1
+            running = self._preview_running
+        if not running:
+            self._encode_latest(force=True)
+
+    def _preview_loop(self) -> None:
+        while self._preview_running:
+            if not self._encode_latest(force=False):
+                time.sleep(0.015)
+
+    def _encode_latest(self, force: bool) -> bool:
+        with self._preview_lock:
+            if not force and self._preview_inflight:
+                return False
+            frame = self._preview_pending
+            seq = self._preview_seq
+            if frame is None or seq == self._encoded_seq:
+                return False
+            client = self.preview_client_width
+            quality = self.preview_quality
+        jpeg, used = encode_preview(frame, client or 1920, quality)
+        if not jpeg:
+            return False
+        with self._preview_lock:
+            self.preview_jpeg = jpeg
+            self.preview_encoded_width = used
+            self._encoded_seq = seq
+            self._preview_inflight = True
+        return True
+
+    def note_preview_served(self) -> None:
+        with self._preview_lock:
+            self._preview_inflight = False
+
+    def preview_packet(self) -> tuple[bytes, int]:
+        with self._preview_lock:
+            return self.preview_jpeg, self._encoded_seq
+
+    def set_preview(self, width: int | None = None, quality: int | None = None) -> dict:
+        if quality is not None:
+            self.preview_quality = max(70, min(95, int(quality)))
+            self.db.set_setting("preview_quality", self.preview_quality)
+        if width is not None:
+            self.preview_client_width = max(1, min(3840, int(width)))
+        return {
+            "width": self.preview_client_width or 1920,
+            "quality": self.preview_quality,
+            "encoded_width": self.preview_encoded_width,
+        }
+
+    def inspect_jpeg(self) -> bytes:
+        frame = self.latest_frame
+        if frame is None:
+            raise ValueError("No camera frame yet.")
+        ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            raise ValueError("Could not save the full-frame still.")
+        return encoded.tobytes()
+
+    def _capture_state(self) -> dict:
+        info = self.source.capture_info() if hasattr(self.source, "capture_info") else {}
+        frame = self.latest_frame
+        if frame is not None and not info.get("width"):
+            info = dict(info)
+            info["height"], info["width"] = int(frame.shape[0]), int(frame.shape[1])
+        info = dict(info)
+        info["preview_width"] = self.preview_client_width or 1920
+        info["preview_quality"] = self.preview_quality
+        info["encoded_width"] = self.preview_encoded_width
+        return info
+
+    def _apply_saved_controls(self) -> None:
+        saved = self.db.get_setting("camera_controls")
+        if isinstance(saved, dict) and isinstance(self.source, WebcamSource):
+            self.source.apply_saved(saved)
+
+    def set_camera_controls(self, body: dict) -> dict:
+        if not isinstance(self.source, WebcamSource):
+            raise ValueError("Focus and exposure need the webcam, not the demo pictures.")
+        source = self.source
+        if body.get("lock") is not None:
+            source.lock_settings(bool(body.get("lock")))
+        else:
+            if body.get("focus") is not None:
+                source.set_focus(float(body["focus"]))
+            elif body.get("autofocus") is not None:
+                source.set_autofocus(bool(body["autofocus"]))
+            if body.get("exposure") is not None:
+                source.set_exposure(float(body["exposure"]))
+            elif body.get("auto_exposure") is not None:
+                source.set_auto_exposure(bool(body["auto_exposure"]))
+            if body.get("white_balance") is not None:
+                source.set_white_balance(float(body["white_balance"]))
+            elif body.get("auto_white_balance") is not None:
+                source.set_auto_wb(bool(body["auto_white_balance"]))
+        state = source.control_state()
+        self.db.set_setting("camera_controls", state)
+        if state["locked"]:
+            self._note("Camera settings locked. Focus, exposure, and white balance stay put.", "good")
+        return state
 
     def _annotate(self, frame: np.ndarray) -> np.ndarray:
         out = frame.copy()
@@ -1353,6 +1557,87 @@ class Pipeline:
                 if stale.exists():
                     stale.unlink()
 
+    def teach_label(self, name: str, description: str = "") -> dict:
+        """One text label, optionally followed by a photo in Training.
+
+        A text vector is stored only when a CLIP or SigLIP text tower is
+        loaded. Otherwise the product is created and the station asks for a photo.
+        Open-set rejection still applies to that vector.
+        """
+        name = " ".join(name.split())
+        if not name:
+            raise ValueError("Type a product name.")
+        description = " ".join(description.split())
+        existing = self.db.get_product_by_name(name)
+        product = existing or self.db.create_product(name)
+        vector = self.embedder.embed_text(f"{name}. {description}".strip(" ."))
+        if vector is None:
+            self.db.set_product_status(int(product["id"]), "training")
+            self._note(f"{name} needs one photo. No text model is loaded.", "warn")
+            return {"product": self.db.get_product(int(product["id"])), "text_prior": False}
+        if int(vector.shape[0]) != self.embedder.dim:
+            raise ValueError("The text model does not match the image embedding size.")
+        self.db.add_embedding(int(product["id"]), vector, "text")
+        with self._match_lock:
+            self.matcher.add(int(product["id"]), name, vector)
+        self.db.set_product_status(int(product["id"]), "ready")
+        self._calibrate()
+        self._note(f"{name} can be tried from that description. One photo still makes it surer.", "good")
+        fresh = self.db.get_product(int(product["id"]))
+        return {"product": fresh, "text_prior": True}
+
+    def model_catalog(self) -> dict:
+        from sis.backends import catalog
+
+        return {
+            "active_id": self.embedder.backend_id,
+            "active_name": self.embedder.model_name,
+            "provider": self.embedder.provider,
+            "text_prior": bool(self.embedder.text_ready),
+            "neural_ready": bool(self.embedder.neural_ready),
+            "vram_cap_mb": 2500,
+            "note": self.embedder.note,
+            "models": catalog(self.settings.root),
+        }
+
+    def select_model(self, backend_id: str) -> dict:
+        from sis.backends import get_spec
+
+        spec = get_spec(backend_id)
+        if spec.kind != "embed":
+            raise ValueError(f"{spec.title} isolates a picture. It is not a recognition model.")
+        if spec.id in ("dinov2-small", "mobilenet"):
+            profile = "accurate" if spec.id == "dinov2-small" else "fast"
+            self.embedder.use_profile(profile)
+        else:
+            path = self.settings.root / "models" / spec.filename
+            if not path.is_file():
+                raise ValueError(f"Put {spec.filename} in the models folder, then choose it again.")
+            self.embedder.activate(spec, path)
+        self.db.set_setting("embed_backend", self.embedder.backend_id)
+        self.db.set_setting("embed_profile", self.embedder.profile)
+        rebuilt = self._maybe_reembed()
+        self._note(f"Recognition is {self.embedder.model_name} on {self.embedder.provider}.", "info")
+        report = self.model_catalog()
+        report["rebuilt"] = rebuilt
+        return report
+
+    def probe_model(self) -> dict:
+        """Time the loaded model once. Does not load a second network."""
+        sample = np.full((224, 224, 3), 128, np.uint8)
+        with self._embed_lock:
+            vector, elapsed = self.embedder.embed_timed(sample)
+        return {
+            "id": self.embedder.backend_id,
+            "name": self.embedder.model_name,
+            "provider": self.embedder.provider,
+            "latency_ms": round(elapsed, 2),
+            "dim": int(vector.shape[0]),
+            "vram_cap_mb": 2500,
+            "text_prior": bool(self.embedder.text_ready),
+            "separability": self.matcher.report,
+        }
+
     def provider_report(self) -> dict:
         return {
             "embedder": {
@@ -1464,6 +1749,7 @@ class Pipeline:
             "camera_backend": getattr(self.source, "backend", ""),
             "camera_ok": self.camera_ok,
             "camera_error": self.camera_error,
+            "capture": self._capture_state(),
             "demo": self.camera_kind == "synthetic",
             "fps": round(self.fps, 1),
             "phase": self.phase,
@@ -1472,7 +1758,12 @@ class Pipeline:
             "frame": {"width": width, "height": height},
             "message": {"text": message, "level": self.message_level},
             "latency": self.last_latency,
+            "stages": dict(self.stages),
             "latency_p50": round(float(np.median(recog)), 2) if recog else None,
+            "hit_score": self.last_score if hit else None,
+            "model_id": self.embedder.backend_id,
+            "text_prior": bool(self.embedder.text_ready),
+            "session": _session_stats(box, items),
             "backend": self.embedder.backend,
             "model": self.embedder.model_name,
             "model_ready": bool(self.embedder.neural_ready),
@@ -1535,6 +1826,30 @@ class Pipeline:
                 for row in self.db.list_boxes(8)
             ],
         }
+
+
+def _session_stats(box: dict | None, items: list[dict]) -> dict:
+    unsure = sum(1 for item in items if item["status"] in ("unknown", "low_confidence"))
+    confirmed = sum(1 for item in items if item["status"] in ("matched", "confirmed", "corrected"))
+    minutes = 0.0
+    per_min = 0.0
+    if box is not None and box.get("started_at"):
+        try:
+            started = datetime.fromisoformat(str(box["started_at"]))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            minutes = max(0.0, (datetime.now(timezone.utc) - started).total_seconds() / 60.0)
+        except ValueError:
+            minutes = 0.0
+        if minutes > 0:
+            per_min = round(len(items) / minutes, 2)
+    return {
+        "minutes": round(minutes, 2),
+        "items_per_min": per_min,
+        "unsure": unsure,
+        "named": confirmed,
+        "lines": len(items),
+    }
 
 
 def _public_inventory(rows: list[dict]) -> list[dict]:

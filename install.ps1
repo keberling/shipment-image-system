@@ -8,7 +8,11 @@ function Fail([string]$Message) {
     Write-Host ""
     Write-Host "ERROR: $Message" -ForegroundColor Red
     if ($script:Root) {
-        Write-Host "Installer log: $(Join-Path $script:Root 'data\logs\install.log')"
+        $dir = Join-Path $script:Root 'data\logs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        Add-Content -Path (Join-Path $dir 'install.log') -Value ($stamp + ' ERROR: ' + $Message) -Encoding ASCII
+        Write-Host "Installer log: $(Join-Path $dir 'install.log')"
         Write-Host "Station log:   $(Join-Path $script:Root 'data\logs\app.log')"
     }
     try { Stop-Transcript | Out-Null } catch { }
@@ -166,6 +170,12 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     Fail "The Python packages did not install. opencv and onnxruntime need 64-bit Python 3.10 or newer wheels, plus the Visual C++ 2015-2022 x64 runtime. Check the internet connection. If the log mentions a missing DLL, install https://aka.ms/vs/17/release/vc_redist.x64.exe and run install.ps1 again."
 }
+. (Join-Path $Root 'scripts\Assert-OnnxRuntime.ps1')
+try {
+    Assert-OnnxRuntime -Python $venvPy -Repair
+} catch {
+    Fail "$($_.Exception.Message) See ${Root}\data\logs\install.log"
+}
 Get-ChildItem -Path (Join-Path $Root '.venv') -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
 . (Join-Path $Root 'scripts\Repair-OnnxRuntime.ps1')
 try {
@@ -176,7 +186,16 @@ try {
 
 Step "Choosing CPU or the NVIDIA GPU (Quadro P1000 uses the CUDA 12 build)"
 . (Join-Path $Root 'scripts\Install-GpuRuntime.ps1')
-Install-GpuRuntime -Python $venvPy
+try {
+    Install-GpuRuntime -Python $venvPy
+} catch {
+    Fail ("The GPU wheel failed and the CPU build of onnxruntime 1.22.0 could not be restored. " + $_.Exception.Message)
+}
+try {
+    Assert-OnnxRuntime -Python $venvPy
+} catch {
+    Fail "$($_.Exception.Message) See ${Root}\data\logs\install.log"
+}
 try {
     Repair-OnnxRuntime -Python $venvPy
 } catch {

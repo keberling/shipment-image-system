@@ -12,7 +12,7 @@ from sis.api import create_app
 from sis.config import Settings
 from sis.nvidia import gpu_status, reset_gpu_cache
 from sis.pipeline import Pipeline
-from sis.procutil import CREATE_NO_WINDOW, SW_HIDE
+from sis.procutil import CREATE_NO_WINDOW, CREATE_NEW_CONSOLE, SW_HIDE, updater_console
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,3 +77,9 @@ def test_every_subprocess_hides_its_console():
     assert offenders == []
     assert CREATE_NO_WINDOW == 0x08000000
     assert SW_HIDE == 0
+    assert CREATE_NEW_CONSOLE == 0x00000010
+    hidden = updater_console()
+    if hidden:
+        assert hidden["creationflags"] & CREATE_NO_WINDOW == 0
+        assert hidden["creationflags"] & CREATE_NEW_CONSOLE
+    assert "updater_console" in (ROOT / "sis" / "system.py").read_text(encoding="utf-8")
