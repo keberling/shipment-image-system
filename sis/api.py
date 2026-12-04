@@ -50,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "model": pipe.embedder.model_name,
             "model_ready": bool(pipe.embedder.neural_ready),
             "provider": pipe.embedder.provider,
+            "runtime": getattr(pipe.embedder, "runtime_label", pipe.embedder.provider),
             "camera": pipe.camera_kind,
         }
 

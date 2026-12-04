@@ -1,6 +1,7 @@
-# Fail unless this venv has onnxruntime 1.22.0.
-# An update used to skip pip when requirements.txt was unchanged, so 1.18.1
-# could stay installed. -Repair installs the pin once, then checks again.
+# Fail unless this venv has a usable onnxruntime 1.22.0.
+# When onnxruntime-gpu is installed, nvidia-cudnn-cu12 must be 9.10.2.21
+# and the CPU onnxruntime package must be absent.
+# -Repair installs the CPU build, or re-pins the GPU wheels, then checks again.
 # ASCII only.
 
 function Assert-OnnxRuntime {
@@ -8,18 +9,29 @@ function Assert-OnnxRuntime {
         [Parameter(Mandatory = $true)][string]$Python,
         [switch]$Repair
     )
-    & $Python -m sis.ortcheck
-    if ($LASTEXITCODE -eq 0) { return }
+    $output = & $Python -m sis.ortcheck 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host $output
+        return
+    }
+    Write-Host $output
     if (-not $Repair) {
-        throw "onnxruntime is not version 1.22.0. The station will not keep an older build."
+        throw "onnxruntime is not the pinned build."
     }
-    Write-Host "onnxruntime is not 1.22.0. Installing the pinned build."
-    & $Python -m pip install --upgrade "onnxruntime==1.22.0"
-    if ($LASTEXITCODE -ne 0) {
-        throw "pip could not install onnxruntime 1.22.0."
+    if ($output -match 'action=pin-gpu') {
+        . (Join-Path $PSScriptRoot 'Install-GpuRuntime.ps1')
+        if (-not (Install-PinnedCudaWheels -Python $Python)) {
+            throw "Could not install the pinned CUDA wheels (cuDNN 9.10.2.21)."
+        }
+    } else {
+        Write-Host "Installing the CPU build of onnxruntime 1.22.0."
+        & $Python -m pip install --upgrade "onnxruntime==1.22.0"
+        if ($LASTEXITCODE -ne 0) {
+            throw "pip could not install onnxruntime 1.22.0."
+        }
     }
     & $Python -m sis.ortcheck
     if ($LASTEXITCODE -ne 0) {
-        throw "onnxruntime is still not 1.22.0 after pip install."
+        throw "onnxruntime is still not the pinned build after repair."
     }
 }

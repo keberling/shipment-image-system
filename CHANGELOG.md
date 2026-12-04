@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2
+
+- If `onnxruntime-gpu` is installed, the updater always reinstalls the pinned CUDA wheels, including cuDNN 9.10.2.21, even when `nvidia-smi` cannot see the card. A missing GPU no longer leaves cuDNN 9.29 in place.
+- When the NVIDIA device is phantom or not present, the installer says to power off fully or reseat the card, and it prints the real `nvidia-smi` error instead of claiming the driver is older than 527.41.
+- `onnxruntime` is no longer in `requirements.txt`. The GPU script owns that package and falls back to the CPU build only when the GPU wheels fail. A GPU install must not keep the CPU package beside it, and cuDNN must be 9.10.2.21.
+- Updates write `data\logs\update.log`.
+- The status pill and `/api/health` say why CUDA was skipped: no nvidia-smi, the GPU is not detected, the driver is too old, or the CUDA probe failed.
+
 ## 0.5.1
 
 - GPU install pins `onnxruntime-gpu` 1.22.0 and cuDNN 9.10.2.21. Newer cuDNN 9.29 installs on the Quadro P1000 but every convolution fails and ONNX Runtime silently uses the CPU. The CPU `onnxruntime` package is not left installed next to the GPU build. `preload_dlls()` runs at import. The status pill says GPU, or CPU fallback with the reason, after checking the session's first provider.

@@ -261,7 +261,7 @@ function renderChrome() {
     const capFps = cap.fps ? `${cap.fps} fps` : (state.fps ? `${state.fps.toFixed(0)} fps` : "– fps");
     const runtime = state.runtime || (state.provider === "CUDA" ? "GPU" : "CPU");
     const onGpu = runtime === "GPU" || state.provider === "CUDA";
-    const gpuShort = onGpu ? "GPU" : (String(runtime).toLowerCase().includes("fallback") ? "CPU fallback" : "CPU");
+    const gpuShort = onGpu ? "GPU" : runtime;
     health.innerHTML = `
       <span class="pill" title="${esc(mode)}"><i class="dot ${state.camera_ok ? "live" : "dead"}"></i>${esc(mode)}</span>
       <span class="pill"><i class="dot live"></i>${esc(capFps)}</span>

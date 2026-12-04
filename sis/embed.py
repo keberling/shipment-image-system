@@ -303,6 +303,24 @@ def _runtime_label(provider: str, note: str) -> str:
         return "GPU"
     if note and "fallback" in note.lower():
         return note if note.lower().startswith("cpu fallback") else f"CPU fallback ({note})"
+    try:
+        from sis.providers import cuda_skip_reason
+
+        reason = cuda_skip_reason()
+    except Exception:
+        reason = ""
+    if reason == "NVIDIA GPU not detected":
+        return "CPU - NVIDIA GPU not detected"
+    if reason == "no nvidia-smi":
+        return "CPU - no nvidia-smi"
+    if reason.startswith("driver too old"):
+        return "CPU - driver too old"
+    if reason.startswith("CUDA probe failed"):
+        first = reason.split("CUDA probe failed:", 1)[-1].strip().splitlines()
+        detail = first[0][:120] if first else "probe failed"
+        return "CPU - CUDA probe failed: " + detail
+    if reason.startswith("nvidia-smi failed"):
+        return "CPU - " + reason
     if provider == "CPU":
         return "CPU"
     return provider or "CPU"

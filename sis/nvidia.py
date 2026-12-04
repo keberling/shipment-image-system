@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from sis.procutil import no_window
@@ -21,14 +22,20 @@ CUDA12_MIN = (527, 41)
 _MISSING = object()
 _smi_cache: object = _MISSING
 _driver_cache: dict[str, str] = {}
+_driver_error: dict[str, str] = {}
 _gpu_cache: dict | None = None
+_block_reason: str | None = None
+_windows_state: str | None = None
 
 
 def reset_gpu_cache() -> None:
-    global _smi_cache, _gpu_cache
+    global _smi_cache, _gpu_cache, _block_reason, _windows_state
     _smi_cache = _MISSING
     _driver_cache.clear()
+    _driver_error.clear()
     _gpu_cache = None
+    _block_reason = None
+    _windows_state = None
 
 
 def parse_driver_version(text: str) -> tuple[int, ...] | None:
@@ -78,18 +85,29 @@ def find_nvidia_smi() -> Path | None:
 
 
 def read_driver_version(smi: Path | None = None) -> str:
-    tool = smi if smi is not None else find_nvidia_smi()
-    key = "" if tool is None else str(tool)
-    if key in _driver_cache:
-        return _driver_cache[key]
-    version = _read_driver_uncached(tool)
-    _driver_cache[key] = version
+    version, _error = read_driver_report(smi)
     return version
 
 
-def _read_driver_uncached(tool: Path | None) -> str:
+def read_driver_error(smi: Path | None = None) -> str:
+    _version, error = read_driver_report(smi)
+    return error
+
+
+def read_driver_report(smi: Path | None = None) -> tuple[str, str]:
+    tool = smi if smi is not None else find_nvidia_smi()
+    key = "" if tool is None else str(tool)
+    if key in _driver_cache:
+        return _driver_cache[key], _driver_error.get(key, "")
+    version, error = _read_driver_uncached(tool)
+    _driver_cache[key] = version
+    _driver_error[key] = error
+    return version, error
+
+
+def _read_driver_uncached(tool: Path | None) -> tuple[str, str]:
     if tool is None:
-        return ""
+        return "", ""
     try:
         completed = subprocess.run(
             [str(tool), "--query-gpu=driver_version", "--format=csv,noheader"],
@@ -99,14 +117,85 @@ def _read_driver_uncached(tool: Path | None) -> str:
             check=False,
             **no_window(),
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "", str(exc)
     if completed.returncode != 0:
-        return ""
+        detail = (completed.stderr or completed.stdout or "").strip()
+        return "", detail or f"nvidia-smi exited {completed.returncode}"
     line = (completed.stdout or "").strip().splitlines()
     if not line:
-        return ""
-    return line[0].strip()
+        return "", "nvidia-smi returned no driver version"
+    return line[0].strip(), ""
+
+
+def windows_nvidia_absent() -> bool:
+    """True when Windows lists an NVIDIA display device that is phantom or not present.
+
+    Cached. The PowerShell call is hidden, and it is not made from the state poll.
+    """
+    global _windows_state
+    if _windows_state is not None:
+        return _windows_state == "absent"
+    _windows_state = "unknown"
+    if sys.platform != "win32":
+        return False
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    powershell = str(Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+    script = (
+        "Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.FriendlyName -like '*NVIDIA*' } | "
+        "ForEach-Object { Write-Output ($_.Status + '|' + [string]$_.Present + '|' + [string]$_.Problem) }"
+    )
+    try:
+        completed = subprocess.run(
+            [powershell, "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            check=False,
+            **no_window(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    saw = False
+    for line in (completed.stdout or "").splitlines():
+        parts = [part.strip() for part in line.split("|")]
+        if len(parts) < 3:
+            continue
+        saw = True
+        status, present, problem = parts[0], parts[1], parts[2]
+        if present.lower() == "false" or "PHANTOM" in problem.upper() or status.lower() == "unknown":
+            _windows_state = "absent"
+            return True
+    if not saw:
+        _windows_state = "none"
+    return False
+
+
+def cuda_block_reason() -> str:
+    """Why CUDA must not be selected. Empty when the driver is new enough to try."""
+    global _block_reason
+    if _block_reason is not None:
+        return _block_reason
+    smi = find_nvidia_smi()
+    absent = windows_nvidia_absent()
+    if smi is None:
+        _block_reason = "NVIDIA GPU not detected" if absent else "no nvidia-smi"
+        return _block_reason
+    driver, error = read_driver_report(smi)
+    if not driver:
+        if absent:
+            _block_reason = "NVIDIA GPU not detected"
+        elif error:
+            _block_reason = "nvidia-smi failed: " + error.splitlines()[0][:180]
+        else:
+            _block_reason = "no nvidia-smi"
+        return _block_reason
+    if not driver_supports_cuda12(driver):
+        _block_reason = f"driver too old ({driver}; CUDA 12 needs 527.41)"
+        return _block_reason
+    _block_reason = ""
+    return _block_reason
 
 
 def gpu_status() -> dict:
@@ -120,17 +209,24 @@ def gpu_status() -> dict:
 
 def _gpu_status_uncached() -> dict:
     smi = find_nvidia_smi()
-    driver = read_driver_version(smi)
-    ready = driver_supports_cuda12(driver)
+    driver, error = read_driver_report(smi)
+    ready = driver_supports_cuda12(driver) and not cuda_block_reason()
+    reason = cuda_block_reason()
     message = ""
-    if smi is None and not driver:
-        message = "nvidia-smi was not found. The NVIDIA driver is probably not installed."
-    elif not ready:
+    if reason == "NVIDIA GPU not detected":
+        message = "NVIDIA GPU not detected by Windows - power off fully, or reseat the card"
+    elif reason.startswith("driver too old"):
         message = "Update the NVIDIA driver"
+    elif reason.startswith("no nvidia-smi"):
+        message = "nvidia-smi was not found. The NVIDIA driver is probably not installed."
+    elif reason.startswith("nvidia-smi failed"):
+        message = reason
     return {
         "smi": "" if smi is None else str(smi),
         "driver": driver,
+        "smi_error": error,
         "cuda12": ready,
+        "reason": reason,
         "minimum": "527.41",
         "message": message,
     }

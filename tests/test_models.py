@@ -6,9 +6,29 @@ import numpy as np
 
 from sis.backends import catalog, get_spec
 from sis.config import Settings
-from sis.ortcheck import PIN, pin_ok
+from sis.ortcheck import CUDNN_PIN, PIN, gpu_pin_problem, pin_ok
 from sis.pipeline import Pipeline
 from sis.sprites import render_station
+
+
+def test_gpu_build_rejects_cudnn_929_and_a_side_by_side_cpu_package():
+    assert CUDNN_PIN == "9.10.2.21"
+    assert "9.10.2.21" in gpu_pin_problem("1.22.0", "", "9.29.0")
+    assert "CPU onnxruntime" in gpu_pin_problem("1.22.0", "1.22.0", "9.10.2.21")
+    assert gpu_pin_problem("1.22.0", "", "9.10.2.21") == ""
+    assert gpu_pin_problem("", "1.22.0", "") == ""
+
+
+def test_installer_pins_wheels_even_when_the_card_is_missing():
+    gpu = Path("scripts/Install-GpuRuntime.ps1").read_text(encoding="utf-8")
+    assert "Install-PinnedCudaWheels" in gpu
+    assert "NVIDIA GPU not detected by Windows - power off fully, or reseat the card" in gpu
+    assert "nvidia-smi failed:" in gpu
+    update = Path("update.ps1").read_text(encoding="utf-8")
+    assert "update.log" in update
+    assert "Start-Transcript" in update
+    requirements = Path("requirements.txt").read_text(encoding="utf-8")
+    assert not any(line.startswith("onnxruntime") for line in requirements.splitlines())
 
 
 def test_pin_rejects_the_old_cpu_build():

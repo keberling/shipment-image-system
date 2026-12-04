@@ -35,6 +35,8 @@ function Fail([string]$Message) {
 $Root = $PSScriptRoot
 if (-not $Root) { $Root = Split-Path -Parent $MyInvocation.MyCommand.Path }
 Set-Location $Root
+New-Item -ItemType Directory -Force -Path (Join-Path $Root 'data\logs') | Out-Null
+try { Start-Transcript -Path (Join-Path $Root 'data\logs\update.log') -Append -Force | Out-Null } catch { }
 . (Join-Path $Root 'scripts\Resolve-Python.ps1')
 
 function Read-Version([string]$Dir) {
@@ -157,6 +159,7 @@ function Restore-Previous {
     Write-Host "Rolled back to version $old."
     Write-Host "Training data and settings were restored from $backup"
     Write-Host $reason
+    try { Stop-Transcript | Out-Null } catch { }
     exit 1
 }
 
@@ -272,8 +275,10 @@ try {
     Write-Host "The station was not started. Double-click Shipment Image System on the desktop."
     Write-Host "Close the Edge window to stop it."
     Write-Host "Backup kept at $backup (your photos are still in data\ as well)."
+    try { Stop-Transcript | Out-Null } catch { }
 } catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
     if (-not $script:rolledBack) { Restore-Previous }
+    try { Stop-Transcript | Out-Null } catch { }
     exit 1
 }

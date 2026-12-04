@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from sis.nvidia import driver_supports_cuda12, read_driver_version
+from sis.nvidia import cuda_block_reason
 from sis.procutil import no_window
 
 try:
@@ -39,6 +39,8 @@ if ort is not None:
 VRAM_LIMIT_BYTES = 2_500_000_000
 _PRELOADED = False
 _PROBE: dict[str, bool] = {}
+_PROBE_ERROR: dict[str, str] = {}
+_CUDA_SKIP = ""
 log = logging.getLogger("sis.providers")
 
 # A bad CUDA/DirectML DLL can abort the process instead of raising.
@@ -78,6 +80,12 @@ sys.exit(0)
 
 def reset_provider_cache() -> None:
     _PROBE.clear()
+    _PROBE_ERROR.clear()
+
+
+def cuda_skip_reason() -> str:
+    """Why this process is not using CUDA. Empty when CUDA was selected."""
+    return _CUDA_SKIP
 
 
 def probe_provider(name: str, model: Path, timeout: float = 45.0) -> bool:
@@ -95,11 +103,18 @@ def probe_provider(name: str, model: Path, timeout: float = 45.0) -> bool:
             **no_window(),
         )
         ok = proc.returncode == 0
+        detail = ((proc.stderr or b"") + b"\n" + (proc.stdout or b"")).decode("utf-8", "replace").strip()
+        _PROBE_ERROR[name] = "" if ok else detail[-800:]
     except (OSError, subprocess.TimeoutExpired) as exc:
         log.warning("provider %s probe failed: %s", name, exc)
+        _PROBE_ERROR[name] = str(exc)
         ok = False
     if not ok:
-        log.warning("provider %s will not be used. Recognition stays on CPU if nothing else works.", name)
+        log.warning(
+            "provider %s probe failed: %s",
+            name,
+            _PROBE_ERROR.get(name) or "no output",
+        )
     _PROBE[name] = ok
     return ok
 
@@ -147,16 +162,28 @@ def _pretty(provider: str) -> str:
     return provider or "CPU"
 
 
+def _note_cuda_skip(reason: str) -> None:
+    global _CUDA_SKIP
+    _CUDA_SKIP = reason
+    log.warning("CUDA skipped: %s", reason)
+
+
 def _attempts(model: Path) -> list[tuple[list, str]]:
     if ort is None:
         return []
     available = set(ort.get_available_providers())
     plan: list[tuple[list, str]] = []
-    cuda_ok = (
-        "CUDAExecutionProvider" in available
-        and driver_supports_cuda12(read_driver_version())
-        and probe_provider("CUDAExecutionProvider", model)
-    )
+    block = cuda_block_reason()
+    cuda_ok = False
+    if "CUDAExecutionProvider" not in available:
+        _note_cuda_skip(block or "CUDA provider is not installed")
+    elif block:
+        _note_cuda_skip(block)
+    elif not probe_provider("CUDAExecutionProvider", model):
+        detail = _PROBE_ERROR.get("CUDAExecutionProvider") or "no output"
+        _note_cuda_skip("CUDA probe failed: " + detail)
+    else:
+        cuda_ok = True
     dml_ok = "DmlExecutionProvider" in available and probe_provider("DmlExecutionProvider", model)
     ov_ok = "OpenVINOExecutionProvider" in available and probe_provider("OpenVINOExecutionProvider", model)
     if cuda_ok:
