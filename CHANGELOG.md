@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1
+
+- GPU install pins `onnxruntime-gpu` 1.22.0 and cuDNN 9.10.2.21. Newer cuDNN 9.29 installs on the Quadro P1000 but every convolution fails and ONNX Runtime silently uses the CPU. The CPU `onnxruntime` package is not left installed next to the GPU build. `preload_dlls()` runs at import. The status pill says GPU, or CPU fallback with the reason, after checking the session's first provider.
+- DINOv3 ViT-S/16 is the default embedder when `models/dinov3-vits16.onnx` is present (the installer downloads it and checks the checksum). The DINOv3 license allows commercial use by a small business; the text is in `models/DINOv3-LICENSE.md`. DINOv3 ViT-B/16 is the max-accuracy choice in Model lab. FP32 only.
+- Each training shot is also embedded at 90, 180, and 270 degrees. A query scores a product by the best cosine in that gallery.
+- The mat is masked out of training shots and of query crops before the embedding. SIFT is no longer an identity check. A barcode or QR can still confirm a labelled box. An unsure line says unrecognized, confirm. Check accuracy runs leave-one-out on the gallery with a 5% false-accept target.
+- Text from SigLIP or CLIP only suggests a name. It is not stored as a gallery vector.
+- MobileSAM, if the file is present, is considered only on a settled crop and only on CUDA. It is not on the per-frame path.
+
 ## 0.5.0
 
 - The installer and updater now refuse to finish unless onnxruntime is exactly 1.22.0. An unchanged requirements file no longer skips that check, which is how 1.18.1 could stay installed.

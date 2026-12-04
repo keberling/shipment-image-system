@@ -24,11 +24,25 @@ class BackendSpec:
 
 SPECS: tuple[BackendSpec, ...] = (
     BackendSpec(
+        "dinov3-vits16",
+        "embed",
+        "DINOv3 ViT-S/16",
+        "dinov3-vits16.onnx",
+        "Default on the Quadro. About 23 ms and the best 5-shot score in the P1000 benchmark. DINOv3 license, commercial use allowed.",
+    ),
+    BackendSpec(
+        "dinov3-vitb16",
+        "embed",
+        "DINOv3 ViT-B/16",
+        "dinov3-vitb16.onnx",
+        "Max accuracy. About 65 ms and 545 MB. Same DINOv3 license. Drop the ONNX in models/ or let the installer fetch it.",
+    ),
+    BackendSpec(
         "dinov2-small",
         "embed",
         "DINOv2 small",
         "dinov2-small.onnx",
-        "Default image embedding. About 85 MB. Few photos per product.",
+        "Previous default. Apache-2.0. Weaker few-shot score at the same speed.",
     ),
     BackendSpec(
         "dinov2-base",

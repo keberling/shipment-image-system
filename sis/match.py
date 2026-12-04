@@ -210,6 +210,59 @@ class Matcher:
         }
         return self.report
 
+    def leave_one_out(self, target_far: float = 0.05) -> dict:
+        """Pick a cutoff from this gallery. target_far is the share of other-product views we may accept."""
+        if self._dirty:
+            self._rebuild()
+        if self._matrix is None or self._owners is None or self.vector_count < 4:
+            return {"ready": False, "cutoff": self.unknown, "target_far": target_far, "known": 0, "other": 0}
+        known: list[float] = []
+        other: list[float] = []
+        matrix = self._matrix
+        owners = self._owners
+        for index in range(int(matrix.shape[0])):
+            scores = matrix @ matrix[index]
+            same = [
+                float(scores[j])
+                for j in range(int(scores.shape[0]))
+                if owners[j] == owners[index] and j != index
+            ]
+            cross = [
+                float(scores[j])
+                for j in range(int(scores.shape[0]))
+                if owners[j] != owners[index]
+            ]
+            if same:
+                known.append(max(same))
+            if cross:
+                other.append(max(cross))
+        if not known or not other:
+            return {"ready": False, "cutoff": self.unknown, "target_far": target_far, "known": len(known), "other": len(other)}
+        unknowns = np.sort(np.asarray(other, dtype=np.float32))
+        # The cutoff sits where about target_far of other-product scores are still above it.
+        position = int(round((1.0 - float(target_far)) * (len(unknowns) - 1)))
+        position = min(max(position, 0), len(unknowns) - 1)
+        cutoff = float(unknowns[position])
+        known_arr = np.asarray(known, dtype=np.float32)
+        kept = float((known_arr >= cutoff).mean())
+        self.unknown = cutoff
+        self.unknown_raw = cutoff
+        self.report = {
+            "cutoff": round(cutoff, 3),
+            "target_far": target_far,
+            "known_kept": round(kept, 3),
+            "products": self.product_count,
+            "warning": "" if kept >= 0.9 else "The cutoff that holds the false-accept target also drops some real shots. Confirm those.",
+        }
+        return {
+            "ready": True,
+            "cutoff": round(cutoff, 3),
+            "target_far": target_far,
+            "known_kept": round(kept, 3),
+            "known": len(known),
+            "other": len(other),
+        }
+
     def match(self, vector: np.ndarray) -> MatchResult:
         if self._dirty:
             self._rebuild()

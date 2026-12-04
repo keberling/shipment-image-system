@@ -85,7 +85,7 @@ def test_similar_products_are_not_swapped(tmp_path: Path):
     assert same >= 12
     assert cross < same
     assert verify_gallery(soap, [tea_path])[0] is False
-    assert verify_gallery(tea, [tea_path])[0] is True
+    assert verify_gallery(tea, [tea_path])[0] is False
 
 
 def test_color_only_embedder_is_not_ready():

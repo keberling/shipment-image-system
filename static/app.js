@@ -259,12 +259,14 @@ function renderChrome() {
     const cap = state.capture || {};
     const mode = cap.width ? `${cap.width}×${cap.height} ${cap.pixel_format || ""}`.trim() : "camera";
     const capFps = cap.fps ? `${cap.fps} fps` : (state.fps ? `${state.fps.toFixed(0)} fps` : "– fps");
-    const gpuShort = gpu.cuda12 ? "GPU" : "CPU";
+    const runtime = state.runtime || (state.provider === "CUDA" ? "GPU" : "CPU");
+    const onGpu = runtime === "GPU" || state.provider === "CUDA";
+    const gpuShort = onGpu ? "GPU" : (String(runtime).toLowerCase().includes("fallback") ? "CPU fallback" : "CPU");
     health.innerHTML = `
       <span class="pill" title="${esc(mode)}"><i class="dot ${state.camera_ok ? "live" : "dead"}"></i>${esc(mode)}</span>
       <span class="pill"><i class="dot live"></i>${esc(capFps)}</span>
       <span class="pill">${esc(loop.toFixed(0))} ms</span>
-      <span class="pill" title="${esc(gpu.driver || gpuLabel)}"><i class="dot ${gpu.cuda12 ? "live" : ""}"></i>${esc(gpuShort)}</span>`;
+      <span class="pill" title="${esc(runtime)}"><i class="dot ${onGpu ? "live" : ""}"></i>${esc(gpuShort)}</span>`;
   }
   const session = state.session || {};
   pushHist(fpsHist, state.fps || 0);
@@ -357,7 +359,7 @@ function itemRow(item) {
       ${thumb}
       <div>
         <div class="who">${esc(item.display_name)}</div>
-        <div class="meta">${esc(item.status.replaceAll("_", " "))} · ${score}${alt}${from}${ms} · ${esc(age(item.created_at))}</div>
+        <div class="meta">${esc(item.status === "low_confidence" ? "Unrecognized, confirm" : item.status === "unknown" ? "Unrecognized" : item.status.replaceAll("_", " "))} · ${score}${alt}${from}${ms} · ${esc(age(item.created_at))}</div>
         <div class="row-actions">${actions}</div>
       </div>
     </article>`;

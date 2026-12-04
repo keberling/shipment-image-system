@@ -9,6 +9,12 @@
     "url": "https://huggingface.co/opencv/palm_detection_mediapipe/resolve/main/palm_detection_mediapipe_2023feb.onnx",
     "note": "Bundled MediaPipe palm detector, Apache-2.0, about 4 MB."
   },
+  "dinov3-vits16.onnx": {
+    "sha256": "128370243a8883e258b40db7cfe72b71805f53d83c181f58d4131b578c73807e",
+    "url": "https://huggingface.co/AXERA-TECH/dinov3_vits_pretrain_lvd1689m/resolve/main/models-ax650/dinov3-vits16-pretrain-lvd1689m.onnx",
+    "optional": true,
+    "note": "DINOv3 ViT-S/16 FP32, about 83 MB. Default embedder when this file is present. DINOv3 license, commercial use allowed. See models/DINOv3-LICENSE.md."
+  },
   "dinov2-small.onnx": {
     "sha256": "f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a",
     "url": "https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/model.onnx",

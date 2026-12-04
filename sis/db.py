@@ -281,7 +281,7 @@ class Database:
                 UPDATE products
                 SET shot_count = (
                     SELECT COUNT(*) FROM embeddings
-                    WHERE product_id = ? AND source != 'augment'
+                    WHERE product_id = ? AND source NOT IN ('augment', 'rotate', 'text')
                 ),
                 updated_at = ?
                 WHERE id = ?

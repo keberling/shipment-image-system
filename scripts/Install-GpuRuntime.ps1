@@ -49,16 +49,20 @@ function Install-GpuRuntime {
     }
     Write-Host "VRAM for the models is capped at 2.5 GB in the app so a 4 GB card still has room."
     & $Python -m pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-directml | Out-Null
-    & $Python -m pip install "onnxruntime-gpu==1.22.0" "nvidia-cuda-runtime-cu12" "nvidia-cublas-cu12" "nvidia-cudnn-cu12" "nvidia-cuda-nvrtc-cu12" "nvidia-cufft-cu12" "nvidia-curand-cu12"
+    # cuDNN 9.29 installs but every conv fails on Pascal and ORT silently uses CPU.
+    # FP32 only. INT8 was slower on this GPU.
+    & $Python -m pip install "onnxruntime-gpu==1.22.0" "nvidia-cudnn-cu12==9.10.2.21" "nvidia-cublas-cu12==12.9.2.10" "nvidia-cuda-runtime-cu12==12.9.79" "nvidia-cufft-cu12==11.4.1.4" "nvidia-curand-cu12==10.3.10.19" "nvidia-cuda-nvrtc-cu12==12.9.86" "nvidia-nvjitlink-cu12==12.9.86"
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "The GPU runtime did not install. Restoring the CPU runtime."
+        Write-Host "The GPU runtime did not install. Removing it and restoring CPU onnxruntime 1.22.0."
+        & $Python -m pip uninstall -y onnxruntime-gpu | Out-Null
         & $Python -m pip install --upgrade "onnxruntime==1.22.0"
         if ($LASTEXITCODE -ne 0) {
             $ErrorActionPreference = $previous
             throw "pip could not install onnxruntime 1.22.0 after the GPU install failed."
         }
     } else {
-        Write-Host "CUDA runtime wheels are installed. A separate CUDA toolkit is not required."
+        & $Python -m pip uninstall -y onnxruntime | Out-Null
+        Write-Host "CUDA 12 wheels are installed. The CPU onnxruntime package is not installed beside them. No CUDA toolkit is required."
     }
     & $Python -m sis.ortcheck
     if ($LASTEXITCODE -ne 0) {

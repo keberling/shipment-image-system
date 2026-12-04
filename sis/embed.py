@@ -98,6 +98,7 @@ class Embedder:
         classic_weight: float = 0.65,
         threads: int = 2,
         accurate_path: Path | None = None,
+        dinov3_path: Path | None = None,
     ) -> None:
         self.classic_weight = float(classic_weight)
         self.threads = max(1, int(threads))
@@ -130,9 +131,20 @@ class Embedder:
                     self.input_size = int(shape[2])
                 self.fast_provider = provider
                 self.fast_note = note
-        if accurate_path and Path(accurate_path).is_file() and ort is not None:
+        strong_path = None
+        strong_name = "DINOv2-small"
+        strong_id = "dinov2-small"
+        if dinov3_path and Path(dinov3_path).is_file():
+            strong_path = Path(dinov3_path)
+            strong_name = "DINOv3 ViT-S/16"
+            strong_id = "dinov3-vits16"
+        elif accurate_path and Path(accurate_path).is_file():
+            strong_path = Path(accurate_path)
+        self.strong_id = strong_id
+        self.strong_name = strong_name
+        if strong_path is not None and ort is not None:
             try:
-                session, provider, note = open_session(Path(accurate_path), self.threads)
+                session, provider, note = open_session(strong_path, self.threads)
                 self.accurate_session = session
                 self.accurate_input = session.get_inputs()[0].name
                 self.accurate_provider = provider
@@ -155,8 +167,8 @@ class Embedder:
         use_dino = self.accurate_session is not None and choice in ("auto", "accurate")
         if use_dino:
             self.engine = "accurate"
-            self.backend_id = "dinov2-small"
-            self.model_name = "DINOv2-small"
+            self.backend_id = self.strong_id
+            self.model_name = self.strong_name
             self.backend = self.accurate_provider
             self.note = self.accurate_note
             self.neural_ready = True
@@ -176,7 +188,8 @@ class Embedder:
             self.neural_ready = False
         probe = self.embed(np.full((64, 64, 3), 120, np.uint8))
         self.dim = int(probe.shape[0])
-        self.signature = f"{self.backend_id}:{self.model_name}:open5"
+        self.runtime_label = _runtime_label(self.backend, self.note)
+        self.signature = f"{self.backend_id}:{self.model_name}:open6"
 
     @property
     def provider(self) -> str:
@@ -242,7 +255,8 @@ class Embedder:
         self._load_text_tower(Path(path).parent, spec.id)
         probe = self.embed(np.full((64, 64, 3), 120, np.uint8))
         self.dim = int(probe.shape[0])
-        self.signature = f"{self.backend_id}:{self.model_name}:open5"
+        self.runtime_label = _runtime_label(self.backend, self.note)
+        self.signature = f"{self.backend_id}:{self.model_name}:open6"
 
     def _load_text_tower(self, folder: Path, backend_id: str) -> None:
         self.text_session = None
@@ -282,6 +296,16 @@ class Embedder:
         started = time.perf_counter()
         vector = self.embed(bgr)
         return vector, (time.perf_counter() - started) * 1000.0
+
+
+def _runtime_label(provider: str, note: str) -> str:
+    if provider == "CUDA":
+        return "GPU"
+    if note and "fallback" in note.lower():
+        return note if note.lower().startswith("cpu fallback") else f"CPU fallback ({note})"
+    if provider == "CPU":
+        return "CPU"
+    return provider or "CPU"
 
 
 def _token_ids(text: str, vocab: list[str], length: int = 77) -> list[int]:

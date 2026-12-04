@@ -58,9 +58,11 @@ def test_text_prior_is_stored_when_the_tower_answers(tmp_path: Path):
     try:
         vector = np.ones(pipe.embedder.dim, dtype=np.float32)
         pipe.embedder.embed_text = lambda _text: vector
+        before = pipe.matcher.product_count
         result = pipe.teach_label("Northline Amber Jar", "amber glass")
-        assert result["text_prior"] is True
-        assert pipe.matcher.product_count >= 1
+        assert result["text_prior"] is False
+        assert result["suggestion"] == "Northline Amber Jar"
+        assert pipe.matcher.product_count == before
     finally:
         pipe.stop()
 

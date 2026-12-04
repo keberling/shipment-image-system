@@ -1,8 +1,8 @@
-"""Second check before a name is accepted.
+"""Barcode and QR only.
 
-An embedding guess is not enough. The same crop has to line up with a saved
-photo of that product (SIFT or ORB, RANSAC) or share a decoded barcode / QR.
-Otherwise the line stays unknown. A wrong confident name is worse than asking.
+SIFT on these crops mostly matched the mat, so it is not an identity check.
+A decoded code can still confirm a labelled box. The name itself comes from
+the embedding score and the margin.
 """
 
 from __future__ import annotations
@@ -55,18 +55,21 @@ def inlier_count(query: np.ndarray, reference: np.ndarray) -> int:
 
 
 def verify_gallery(query: np.ndarray, paths: list[Path], min_inliers: int = 12) -> tuple[bool, int]:
-    best = 0
+    """True only when a barcode or QR on the crop matches a saved shot.
+
+    min_inliers is unused. It remains so older callers still import.
+    """
+    del min_inliers
     codes = set(decode_codes(query))
+    if not codes:
+        return False, 0
     for path in paths[:8]:
         image = cv2.imread(str(path))
         if image is None:
             continue
-        best = max(best, inlier_count(query, image))
-        if codes and codes.intersection(decode_codes(image)):
-            return True, max(best, min_inliers)
-        if best >= min_inliers:
-            return True, best
-    return best >= min_inliers, best
+        if codes.intersection(decode_codes(image)):
+            return True, 0
+    return False, 0
 
 
 def decode_codes(image: np.ndarray) -> list[str]:

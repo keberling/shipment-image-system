@@ -48,8 +48,8 @@ def runtime_report() -> dict:
     elif not pin_ok(version):
         seen = version or "missing"
         message = f"onnxruntime is {seen}. This station requires {PIN}."
-    elif gpu and cpu and gpu[1] != cpu[1]:
-        message = "Both onnxruntime and onnxruntime-gpu are installed at different versions."
+    elif gpu and cpu:
+        message = "CPU onnxruntime is installed next to onnxruntime-gpu. Remove the CPU package."
         ok = False
     else:
         message = f"onnxruntime {PIN} is installed."

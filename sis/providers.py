@@ -27,6 +27,14 @@ try:
 except ImportError:  # pragma: no cover
     ort = None
 
+if ort is not None:
+    _preload = getattr(ort, "preload_dlls", None)
+    if _preload is not None:
+        try:
+            _preload(cuda=True, cudnn=True, msvc=True, directory="")
+        except Exception:
+            pass
+
 
 VRAM_LIMIT_BYTES = 2_500_000_000
 _PRELOADED = False
@@ -190,10 +198,14 @@ def open_session(path: Path, threads: int = 2):
             session = ort.InferenceSession(str(path), options, providers=providers)
             meta = session.get_inputs()[0]
             session.run(None, {meta.name: _dummy(meta)})
-            used = _pretty(session.get_providers()[0])
+            first = session.get_providers()[0]
+            used = _pretty(first)
             note = ""
-            if label != "CPU" and used == "CPU":
-                note = f"{label} was requested but the session is running on CPU."
+            if label == "CUDA" and first != "CUDAExecutionProvider":
+                used = "CPU"
+                note = "CPU fallback (the session did not stay on CUDAExecutionProvider)"
+            elif label != "CPU" and used == "CPU":
+                note = f"CPU fallback ({label} was requested but the session is on CPU)"
             return session, used, note
         except Exception as exc:
             errors.append(f"{label}: {exc}")

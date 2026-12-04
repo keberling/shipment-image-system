@@ -65,6 +65,7 @@ class Settings:
     ort_threads: int = 4
     palm_path: Path = ROOT / "models" / "palm.onnx"
     accurate_path: Path = ROOT / "models" / "dinov2-small.onnx"
+    dinov3_path: Path = ROOT / "models" / "dinov3-vits16.onnx"
     segment_path: Path = ROOT / "models" / "u2netp.onnx"
     settle_frames: int = 3
     loop_fps: float = 20.0
@@ -96,6 +97,7 @@ class Settings:
             ort_threads=_env_int("SIS_THREADS", max(1, min(4, os.cpu_count() or 2))),
             palm_path=Path(os.environ.get("SIS_PALM", ROOT / "models" / "palm.onnx")),
             accurate_path=Path(os.environ.get("SIS_DINO", ROOT / "models" / "dinov2-small.onnx")),
+            dinov3_path=Path(os.environ.get("SIS_DINOV3", ROOT / "models" / "dinov3-vits16.onnx")),
             segment_path=Path(os.environ.get("SIS_SEGMENT", ROOT / "models" / "u2netp.onnx")),
             settle_frames=_env_int("SIS_SETTLE_FRAMES", 3),
             loop_fps=_env_float("SIS_FPS", 20.0),

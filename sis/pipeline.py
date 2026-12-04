@@ -26,6 +26,8 @@ from sis.db import Database
 from sis.detect import ChangeDetector, DetectConfig, SettleWatcher, foreground_bbox, signature
 from sis.embed import Embedder, as_bgr, l2
 from sis.hands import HandFinder, covers_item, skin_fraction
+from sis.handrefine import maybe_refine_hand
+from sis.matmask import mask_background, reference_color
 from sis.nvidia import gpu_status
 from sis.inventory import Inventory, Sighting, Track
 from sis.match import Matcher
@@ -62,6 +64,7 @@ class Pipeline:
                 settings.classic_weight,
                 settings.ort_threads,
                 accurate_path=settings.accurate_path,
+                dinov3_path=settings.dinov3_path,
             )
         except Exception as exc:
             self.embedder = Embedder(None, 1.0, settings.ort_threads)
@@ -103,6 +106,7 @@ class Pipeline:
         self.detect_cfg = DetectConfig(settle_frames=settings.settle_frames)
         self.detector = ChangeDetector(self.detect_cfg)
         self.scene = StableScene(self.detect_cfg)
+        self.mat_reference: np.ndarray | None = None
         self.inventory = Inventory()
         self._inventory_box: int | None = None
         self._inventory_lock = threading.RLock()
@@ -391,6 +395,7 @@ class Pipeline:
         with self._vision_lock:
             self.detector.start(crop)
             self.scene.reset(crop)
+            self.mat_reference = reference_color(crop)
             self.phase = "watching"
 
     def _hand_present(self, crop: np.ndarray) -> bool:
@@ -612,9 +617,17 @@ class Pipeline:
                 cutoff = max(0.35, float(report["cutoff"]) - 0.2)
             margin_ok = self.matcher.product_count < 2 or float(result.margin) >= 0.06
             score_ok = float(result.score) >= cutoff
-            if verified and score_ok and margin_ok:
+            if verified:
                 display = result.name or "Unrecognized item"
-                status = "matched" if result.status == "match" else "low_confidence"
+                status = "matched"
+                product_id = result.product_id
+            elif result.status == "match" and score_ok and margin_ok:
+                display = result.name or "Unrecognized item"
+                status = "matched"
+                product_id = result.product_id
+            elif result.product_id is not None:
+                display = result.name or "Unrecognized, confirm"
+                status = "low_confidence"
                 product_id = result.product_id
             else:
                 display = "Unrecognized item"
@@ -1197,6 +1210,7 @@ class Pipeline:
             "products": rows,
             "pairs": confused[:12],
             "warning": "A view that lands on the wrong name needs more sides, or the two products look alike.",
+            "threshold": self.matcher.leave_one_out(0.05),
         }
 
     def map_crop(self, frame: np.ndarray, box: tuple[int, int, int, int]) -> tuple[np.ndarray, dict] | None:
@@ -1353,9 +1367,12 @@ class Pipeline:
             cleaned = mask_regions(image, [hit.box() for hit in hits])
         else:
             cleaned = tight_product(image)
+        cleaned = mask_background(cleaned, self.mat_reference)
         started = time.perf_counter()
         if self.segmenter.enabled:
             cleaned = self.segmenter.isolate(cleaned)
+        if self.embedder.provider == "CUDA" and hits:
+            cleaned = maybe_refine_hand(cleaned, self.embedder.provider, self.settings.root / "models" / "mobilesam.onnx")
         return cleaned, (time.perf_counter() - started) * 1000.0
 
     def _match_views(self, image: np.ndarray):
@@ -1405,6 +1422,13 @@ class Pipeline:
         self.db.add_embedding(product_id, vector, source)
         with self._match_lock:
             self.matcher.add(product_id, name, vector)
+        for turn in (1, 2, 3):
+            turned = np.ascontiguousarray(np.rot90(prepared, turn))
+            with self._embed_lock:
+                turned_vector = self.embedder.embed(turned)
+            self.db.add_embedding(product_id, turned_vector, "rotate")
+            with self._match_lock:
+                self.matcher.add(product_id, name, turned_vector)
         self._last_vector[product_id] = vector
         updated = self.db.get_product(product_id)
         assert updated is not None
@@ -1577,14 +1601,12 @@ class Pipeline:
             return {"product": self.db.get_product(int(product["id"])), "text_prior": False}
         if int(vector.shape[0]) != self.embedder.dim:
             raise ValueError("The text model does not match the image embedding size.")
-        self.db.add_embedding(int(product["id"]), vector, "text")
-        with self._match_lock:
-            self.matcher.add(int(product["id"]), name, vector)
-        self.db.set_product_status(int(product["id"]), "ready")
-        self._calibrate()
-        self._note(f"{name} can be tried from that description. One photo still makes it surer.", "good")
+        # A text vector only suggests a name. It is not stored in the gallery,
+        # because zero-shot top-1 is about 0.65 and must not decide identity.
+        self.db.set_product_status(int(product["id"]), "training")
+        self._note(f"{name}: that description can suggest a name. It still needs a photo.", "info")
         fresh = self.db.get_product(int(product["id"]))
-        return {"product": fresh, "text_prior": True}
+        return {"product": fresh, "text_prior": False, "suggestion": name}
 
     def model_catalog(self) -> dict:
         from sis.backends import catalog
@@ -1770,6 +1792,7 @@ class Pipeline:
             "model_note": self.embedder.note,
             "embed_dim": self.embedder.dim,
             "provider": self.embedder.provider,
+            "runtime": getattr(self.embedder, "runtime_label", self.embedder.provider),
             "providers": self.provider_report(),
             "embed_profile": self.embedder.profile,
             "training_style": self.training_style,
