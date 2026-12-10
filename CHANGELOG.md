@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3
+
+- Each log line is written once. Uvicorn was given its own copy of the log file and still forwarded the line to the root logger, and a second startup added another handler.
+- When U2-Netp is loaded, the status says it is on and names the provider. The old "not downloaded" sentence was left in place whenever the session started cleanly.
+
 ## 0.5.2
 
 - If `onnxruntime-gpu` is installed, the updater always reinstalls the pinned CUDA wheels, including cuDNN 9.10.2.21, even when `nvidia-smi` cannot see the card. A missing GPU no longer leaves cuDNN 9.29 in place.

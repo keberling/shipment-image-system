@@ -48,14 +48,17 @@ class Segmenter:
         started = time.perf_counter()
         self._run(sample)
         self.latency_ms = (time.perf_counter() - started) * 1000.0
+        # The placeholder above must not survive a successful load. open_session
+        # returns an empty note when CUDA stays on, and a non-empty string is
+        # what left the UI saying the file was missing.
         if self.provider != "CPU" and self.latency_ms < 80.0:
             self.enabled = True
             self.model_name = "U2-Netp"
-            self.note = self.note or "Background removal is on."
+            self.note = f"Background removal is on ({self.provider}, {self.latency_ms:.0f} ms)."
         else:
             self.model_name = "tight crop"
             self.note = (
-                f"U2-Netp is on {self.provider} at {self.latency_ms:.0f} ms. "
+                f"U2-Netp is loaded on {self.provider} at {self.latency_ms:.0f} ms. "
                 "The live path keeps the tight crop so one item stays under 150 ms. "
                 "A GPU whose probe is under 80 ms turns background removal on."
             )

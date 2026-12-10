@@ -22,6 +22,50 @@ def test_log_file_receives_startup_lines(tmp_path: Path):
     assert "hello station" in path.read_text(encoding="utf-8")
 
 
+def test_logging_setup_writes_each_line_once(tmp_path: Path):
+    import logging.config
+
+    from sis.logsetup import uvicorn_log_config
+
+    path = configure_logging(tmp_path, "app")
+    configure_logging(tmp_path, "app")
+    logging.config.dictConfig(uvicorn_log_config(path))
+    configure_logging(tmp_path, "app")
+    logging.getLogger("sis").info("once-only-marker")
+    logging.getLogger("uvicorn.error").info("once-only-marker")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    text = path.read_text(encoding="utf-8")
+    assert text.count("once-only-marker") == 2
+
+
+def test_loaded_background_model_is_not_described_as_missing(tmp_path: Path, monkeypatch):
+    import numpy as np
+
+    from sis.segment import Segmenter
+
+    model = tmp_path / "u2netp.onnx"
+    model.write_bytes(b"not-a-real-model")
+
+    class _Input:
+        name = "input"
+
+    class _Session:
+        def get_inputs(self):
+            return [_Input()]
+
+        def run(self, *_args, **_kwargs):
+            return [np.zeros((1, 1, 8, 8), np.float32)]
+
+    monkeypatch.setattr("sis.segment.ort", object())
+    monkeypatch.setattr("sis.segment.open_session", lambda *_a, **_k: (_Session(), "CUDA", ""))
+    segmenter = Segmenter(model, threads=1)
+    assert segmenter.enabled is True
+    assert segmenter.model_name == "U2-Netp"
+    assert "not downloaded" not in segmenter.note
+    assert "CUDA" in segmenter.note
+
+
 def test_health_wait_fails_when_nothing_listens():
     assert wait_for_health("http://127.0.0.1:9/api/health", timeout=0.6) is False
 
